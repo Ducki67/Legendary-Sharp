@@ -20,6 +20,21 @@ internal static class Theme
     public static readonly Color Danger = Color.FromHex(0xF87171);
     public static readonly Color Highlight = Color.FromHex(0x201B38);
 
+    private static readonly Color[] ChapterColors =
+    [
+        Color.FromHex(0x7FD8FF),
+        Color.FromHex(0xA3E635),
+        Color.FromHex(0xFB923C),
+        Color.FromHex(0xF472B6),
+        Color.FromHex(0xFACC15),
+        Color.FromHex(0xA78BFA)
+    ];
+
+    public static Color Chapter(int? chapter) =>
+        chapter is { } number && number > 0 ? ChapterColors[(number - 1) % ChapterColors.Length] : Muted;
+
+    public static MarkerInfo ChapterDot(int? chapter) => new(chapter is null ? "○" : "●", Chapter(chapter));
+
     public static Color Brand(double position)
     {
         position = Math.Clamp(position, 0d, 1d);

@@ -68,7 +68,8 @@ internal sealed class Spinner : IDisposable
         var frame = 0;
         while (!_cancellation.IsCancellationRequested)
         {
-            var glyph = Theme.Paint(Frames[frame++ % Frames.Length], Theme.Accent);
+            var glyph = Theme.Paint(Frames[frame % Frames.Length], Theme.Brand(Math.Abs(frame % 20 - 10) / 10d));
+            frame++;
             ConsoleEx.Write(Ansi.LineStart + Output.Indent + glyph + " " +
                             Theme.Paint(_message, Theme.Dim) + Ansi.EraseToLineEnd);
 

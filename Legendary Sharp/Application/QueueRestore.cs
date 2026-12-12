@@ -10,6 +10,17 @@ internal sealed class QueueRestore(Session session)
     public async Task RunAsync(CancellationToken cancellation)
     {
         var taken = QueueStore.TakeAbandoned(session.Paths, out var claims);
+        var handed = taken.Where(job => job.Handover).ToList();
+        taken = [.. taken.Where(job => !job.Handover)];
+
+        if (handed.Count > 0)
+        {
+            InteractiveShell.Header();
+            Output.Section("Downloads from the background");
+            Output.Info("Picking up where the background left off...");
+            await AdoptAsync(handed, cancellation).ConfigureAwait(false);
+        }
+
         var saved = taken.Where(job => !job.Paused).ToList();
         var paused = taken.Where(job => job.Paused).ToList();
 
@@ -51,6 +62,11 @@ internal sealed class QueueRestore(Session session)
         foreach (var job in paused) await RestoreJobAsync(job, true, cancellation).ConfigureAwait(false);
 
         QueueStore.Release(claims);
+    }
+
+    public async Task AdoptAsync(IEnumerable<SavedJob> jobs, CancellationToken cancellation)
+    {
+        foreach (var job in jobs) await RestoreJobAsync(job, job.Paused, cancellation).ConfigureAwait(false);
     }
 
     private async Task RestoreJobAsync(SavedJob job, bool paused, CancellationToken cancellation)

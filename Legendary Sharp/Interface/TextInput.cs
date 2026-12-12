@@ -292,7 +292,7 @@ internal sealed class TextInput
         else
             lines.Add(string.Empty);
 
-        lines.Add(Output.Indent + Theme.Paint(_hint, Theme.Muted));
+        lines.Add(Output.Indent + Output.KeyHint(_hint, ConsoleEx.Width - 4));
 
         _renderedLines = ConsoleEx.Repaint(_renderedLines, lines);
     }

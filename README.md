@@ -14,6 +14,8 @@ built for pulling old builds from Epic's CDN.
 > build it yourself, test it, and send fixes back as pull requests to this branch. Windows users want the
 > [main branch](https://github.com/Ducki67/Legendary-Sharp) and its releases.
 
+<img src="docs/screenshots/main-menu.png" alt="The Legendary C# main menu" width="760">
+
 
 - Single 8 MB native exe with no dependencies, or a small installer that adds it to your terminal
 - Reads both manifest formats, binary and the pre-2021 JSON ones
@@ -26,7 +28,11 @@ built for pulling old builds from Epic's CDN.
 - Add or remove install tags on a build you already have
 - Picks up builds you got elsewhere
 - Writes several files at once, so builds and UEFN with thousands of small files finish fast
-- Queue as many downloads as you like, they run in the background and ease off when your PC is busy
+- Queue as many downloads as you like, they ease off when your PC is busy
+- Close the window and keep downloading in the background with **Ctrl+B**, with a tray icon next to the clock (Windows only)
+- Notifications when a build is ready, at the percentages you pick or when something goes wrong (Windows only)
+- Sleep or shut down the PC when everything is done (Windows only)
+- Pauses before the drive fills up and waits out internet drops on its own
 - Updates itself from the menu or with `L# update` (Windows only for now)
 
 
@@ -66,9 +72,9 @@ Run `L#` in a terminal or double click `LegendarySharp.exe`. Everything is in th
 | --- | --- |
 | **Download a build** | Pick a season or jump straight to builds confirmed to download in full, choose how much of it you want, and go. **UEFN only** gets the editor on its own |
 | **My builds** | Verify, repair, resume an interrupted download, change install tags, uninstall, add UEFN and add builds found in your build folders |
-| **Downloads** | Everything queued, running or finished, with pause, resume, reorder and cancel |
+| **Downloads** | Everything queued, running or finished, with pause, resume, reorder and cancel. **Ctrl+B** sends them to the background |
 | **Browse releases** | Every known build, type to filter, open one to check availability, read its manifest or download it |
-| **Settings** | Install folder, build folders, workers, memory budget, default preset, mouse and scrolling |
+| **Settings** | Install folder, build folders, workers, memory budget, default preset, disk guard, background and notifications, logo animation, mouse and scrolling. Every option explains itself |
 
 Downloads go to `Documents\FortniteBuilds` unless you change the install root. The suggested folder is
 highlighted, so typing, pasting or dragging a folder in replaces it.
@@ -159,6 +165,29 @@ are never touched.
 While one runs it eases off when Fortnite is open, when other programs max out the CPU or when memory is
 nearly full, and speeds back up after. Turn that off in **Settings**. Downloads from other windows take
 turns with yours instead of fighting over bandwidth.
+
+### Background and notifications
+
+Press **Ctrl+B** in the menu or in Downloads and the window closes while the downloads carry on. A tray
+icon next to the clock shows what is going on: hover it for the queue, click it to bring the window back,
+right click to pause or stop. The background copy uses fewer workers and a lower priority, so the PC
+stays smooth. Opening the app again offers to bring the downloads back into the window.
+
+Everything here is off until you turn it on in **Settings**, **Background and notifications**:
+
+- the tray icon while the window is open
+- pop-ups when each build or the whole queue is done, at 25, 50, 75 or 90%, and when something fails
+- what clicking a pop-up does, open the build folder or the app
+- close the app, sleep or shut down once everything is done, with 60 seconds to cancel
+
+Pop-ups wait while you play fullscreen and show once you are back.
+
+<img src="docs/screenshots/background-settings.png" alt="Background and notifications settings" width="760">
+
+### Disk guard and dropped connections
+
+A download pauses on its own when the drive gets below 5 GiB free, change or turn that off in
+**Settings**. When the internet drops, downloads wait and carry on by themselves once it is back.
 
 ## Something went wrong
 

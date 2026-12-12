@@ -9,17 +9,54 @@ internal static class Output
     public static void Banner(string title, string subtitle)
     {
         ConsoleEx.WriteLine();
-        ConsoleEx.WriteLine(Indent + Theme.Emphasis("▌", Theme.BrandEnd) + " " +
-                            Theme.Emphasis(title, Theme.Text) +
-                            (subtitle.Length > 0 ? "  " + Theme.Paint(subtitle, Theme.Muted) : string.Empty));
+        ConsoleEx.WriteLine(Heading(title, subtitle));
         ConsoleEx.WriteLine();
     }
 
     public static void Section(string title)
     {
         ConsoleEx.WriteLine();
-        ConsoleEx.WriteLine(Indent + Theme.Emphasis("▌", Theme.BrandEnd) + " " + Theme.Emphasis(title, Theme.Text));
+        ConsoleEx.WriteLine(Heading(title));
         ConsoleEx.WriteLine();
+    }
+
+    public static string Heading(string title, string note = "")
+    {
+        var head = Indent + Theme.Emphasis("▌", Theme.BrandEnd) + " " + Theme.Emphasis(title, Theme.Text);
+        var used = Indent.Length + 2 + title.Length;
+
+        if (note.Length > 0)
+        {
+            head += "   " + Theme.Paint(note, Theme.Muted);
+            used += 3 + note.Length;
+        }
+
+        var rule = Math.Min(ConsoleEx.Width - 1, 110) - used - 2;
+        return rule >= 4 ? head + "  " + GradientRule(rule, 0.3d) : head;
+    }
+
+    public static string KeyHint(string hint, int width)
+    {
+        var plain = Format.Truncate(hint, width);
+        if (!ConsoleEx.SupportsColor) return plain;
+
+        var builder = new StringBuilder();
+        var segments = plain.Split("   ");
+
+        for (var index = 0; index < segments.Length; index++)
+        {
+            if (index > 0) builder.Append("   ");
+
+            var segment = segments[index];
+            var split = segment.IndexOf(' ');
+            var key = split < 0 ? segment : segment[..split];
+            var rest = split < 0 ? string.Empty : segment[split..];
+
+            builder.Append(Theme.Paint(key, Theme.Dim));
+            if (rest.Length > 0) builder.Append(Theme.Paint(rest, Theme.Muted));
+        }
+
+        return builder.ToString();
     }
 
     public static void Blank() => ConsoleEx.WriteLine();
@@ -86,6 +123,28 @@ internal static class Output
         builder.Append(Ansi.Foreground(Theme.Line));
         builder.Append(new string('\u2501', Math.Max(0, width - used)));
         builder.Append(Ansi.Reset);
+        return builder.ToString();
+    }
+
+    private static readonly char[] SparkBlocks = ['▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'];
+
+    public static string Sparkline(IReadOnlyList<double> values, int width)
+    {
+        if (width <= 0) return string.Empty;
+
+        var recent = values.Skip(Math.Max(0, values.Count - width)).ToList();
+        var peak = recent.DefaultIfEmpty(0d).Max();
+        var builder = new StringBuilder(width * 12);
+        for (var index = 0; index < recent.Count; index++)
+        {
+            var level = peak <= 0d ? 0 : (int)Math.Round(recent[index] / peak * (SparkBlocks.Length - 1));
+            level = Math.Clamp(level, 0, SparkBlocks.Length - 1);
+            if (ConsoleEx.SupportsColor) builder.Append(Ansi.Foreground(Theme.Brand((double)level / (SparkBlocks.Length - 1))));
+            builder.Append(SparkBlocks[level]);
+        }
+
+        if (ConsoleEx.SupportsColor) builder.Append(Ansi.Reset);
+        builder.Append(new string(' ', Math.Max(0, width - recent.Count)));
         return builder.ToString();
     }
 

@@ -4,7 +4,7 @@ using Legendary_Sharp.Interface;
 
 namespace Legendary_Sharp.Application;
 
-internal sealed class InteractiveShell(Session session)
+internal sealed class InteractiveShell(Session session, bool fromTray = false)
 {
     private const string VerifiedOnly = "confirmed";
     private const string UefnOnly = "uefn";
@@ -12,6 +12,8 @@ internal sealed class InteractiveShell(Session session)
     private readonly string? _here = LaunchFolder.Detect();
 
     private readonly Task<string?> _update = UpdateCheck.StartAsync(session);
+
+    private readonly Dashboard _dashboard = new(session);
 
     public string? Farewell { get; private set; }
 
@@ -23,11 +25,27 @@ internal sealed class InteractiveShell(Session session)
         Library,
         Browse,
         Settings,
+        Background,
         Quit
     }
 
     public async Task<int> RunAsync()
     {
+        if (session.Settings.StartAnimation && !fromTray) Logo.Intro();
+
+        if (BackgroundMode.IsRunning() && (fromTray || AskBringOver()))
+        {
+            bool moved;
+            using (Spinner.Start("Bringing your downloads over from the background"))
+                moved = await Task.Run(() => BackgroundMode.TakeOver(TimeSpan.FromSeconds(30))).ConfigureAwait(false);
+
+            if (!moved)
+            {
+                Output.Warn("The background downloads did not stop in time, they keep going there.");
+                ConsoleEx.PauseForKey("Press any key to continue.");
+            }
+        }
+
         try
         {
             await new QueueRestore(session).RunAsync(Interrupt.Begin()).ConfigureAwait(false);
@@ -36,10 +54,18 @@ internal sealed class InteractiveShell(Session session)
         {
         }
 
+        WhatsNew.ShowOnce(session);
+
         var jump = _here is not null;
 
         while (true)
         {
+            if (session.SendToBackground)
+            {
+                Farewell = "Your downloads carry on in the background. Look for the icon next to the clock.";
+                return 0;
+            }
+
             Header();
 
             var action = MainAction.Download;
@@ -74,6 +100,11 @@ internal sealed class InteractiveShell(Session session)
                     case MainAction.Settings:
                         Settings();
                         break;
+                    case MainAction.Background:
+                        Output.Blank();
+                        if (Prompt.Ask("Close the window and keep downloading in the background?") == true)
+                            session.SendToBackground = true;
+                        break;
                 }
             }
             catch (OperationCanceledException)
@@ -90,6 +121,28 @@ internal sealed class InteractiveShell(Session session)
                 ConsoleEx.PauseForKey("Press any key to go back.");
             }
         }
+    }
+
+    private static bool AskBringOver()
+    {
+        Header();
+        Output.Section("Background downloads");
+        Output.Info("Some downloads are running in the background.");
+        Output.Blank();
+        return Prompt.Ask("Bring them here?") == true;
+    }
+
+    public static void Header(string place)
+    {
+        var width = Math.Min(ConsoleEx.Width - Output.Indent.Length - 1, 110);
+        ConsoleEx.Screen(
+        [
+            string.Empty,
+            Output.Indent + Logo.Mark() + "  " + Theme.Paint("v" + AppInfo.Label, Theme.Muted) +
+            Theme.Paint("   ›   ", Theme.Line) + Theme.Emphasis(place, Theme.Text),
+            Output.Indent + Output.GradientRule(width, 0.35d),
+            string.Empty
+        ]);
     }
 
     public static void Header()
@@ -111,7 +164,7 @@ internal sealed class InteractiveShell(Session session)
             new(MainAction.Downloads, "Downloads", DownloadsNote()),
             new(MainAction.Library, "My builds", "verify, repair, resume, change tags, uninstall or add UEFN"),
             new(MainAction.Browse, "Browse releases", "every known build across the manifest archives"),
-            new(MainAction.Settings, "Settings", "install folder, build folders, workers, default preset, mouse"),
+            new(MainAction.Settings, "Settings", "downloads, background, notifications and how it looks"),
             new(MainAction.Quit, "Quit", string.Empty)
         };
 
@@ -125,10 +178,34 @@ internal sealed class InteractiveShell(Session session)
             choices.Insert(0, update);
         }
 
+        var background = new Choice<MainAction>(MainAction.Background, "Background", string.Empty);
+
         return SelectionList<MainAction>.TryPick("What would you like to do?", choices, out action, banner: Banner,
-                   shortcut: key => Updater.IsInstalled && IsUpdateShortcut(key) ? update : null)
+                   shortcut: key => Updater.IsInstalled && IsUpdateShortcut(key) ? update
+                       : IsBackgroundShortcut(key) && CanGoToBackground() ? background
+                       : null,
+                   icon: Icon)
                && action != MainAction.Quit;
     }
+
+    private static MarkerInfo Icon(MainAction action) => action switch
+    {
+        MainAction.Update => new("↑", Theme.Cyan),
+        MainAction.Download => new("↓", Theme.BrandStart),
+        MainAction.Downloads => new("≡", Theme.BrandMiddle),
+        MainAction.Library => new("■", Theme.Accent),
+        MainAction.Browse => new("◊", Theme.Accent),
+        MainAction.Settings => new("☼", Theme.Dim),
+        _ => new("×", Theme.Muted)
+    };
+
+    private static bool IsBackgroundShortcut(ConsoleKeyInfo key) =>
+        key.Key == ConsoleKey.B &&
+        key.Modifiers.HasFlag(ConsoleModifiers.Control) &&
+        !key.Modifiers.HasFlag(ConsoleModifiers.Shift);
+
+    private bool CanGoToBackground() =>
+        Tray.Supported && session.Downloads.Snapshot().Any(job => !job.IsFinished);
 
     private static bool IsUpdateShortcut(ConsoleKeyInfo key) =>
         key.Key == ConsoleKey.U &&
@@ -137,6 +214,8 @@ internal sealed class InteractiveShell(Session session)
 
     private async Task DownloadAsync(CancellationToken cancellation)
     {
+        Header("Download a build");
+
         if (_here is not null)
         {
             Output.Info($"New builds go into {_here}");
@@ -156,7 +235,8 @@ internal sealed class InteractiveShell(Session session)
             .Select(entry => new Choice<ReleaseEntry>(entry, entry.Version, Describe(entry)))
             .ToList();
 
-        if (!SelectionList<ReleaseEntry>.TryPick("Which build?", builds, out var release)) return;
+        if (!SelectionList<ReleaseEntry>.TryPick("Which build?", builds, out var release,
+                icon: entry => Theme.ChapterDot(Chapters.OfSeason(entry.Season)))) return;
 
         await DownloadEntryAsync(release, cancellation).ConfigureAwait(false);
     }
@@ -280,6 +360,13 @@ internal sealed class InteractiveShell(Session session)
                           ? $"v{latest} is out, press Ctrl+Shift+U to install it"
                           : $"v{latest} is out, get it from {AppInfo.Repository}/releases", Theme.Cyan));
 
+        if (Dashboard.Fits)
+        {
+            if (lines.Count > 0) lines.Add(string.Empty);
+            lines.AddRange(_dashboard.Lines());
+            return lines;
+        }
+
         var jobs = session.Downloads.Snapshot();
         if (jobs.Count == 0)
         {
@@ -354,6 +441,7 @@ internal sealed class InteractiveShell(Session session)
         var parts = new List<string>();
         if (active > 0) parts.Add(active == 1 ? "1 in the queue" : $"{active} in the queue");
         if (paused > 0) parts.Add($"{paused} waiting on you");
+        if (active > 0 && Tray.Supported) parts.Add("ctrl+b keeps them going in the background");
         return string.Join(", ", parts);
     }
 
@@ -401,9 +489,10 @@ internal sealed class InteractiveShell(Session session)
                 Builds = downloadable.Where(entry => entry.Season == season).ToList()
             })
             .Where(item => item.Builds.Count > 0)
-            .Select(item => new Choice<string>(item.Season, item.Season, SeasonNote(item.Builds))));
+            .Select(item => new Choice<string>(item.Season, item.Season,
+                (Chapters.Label(item.Season) is { } label ? label.PadRight(6) + "   " : string.Empty) + SeasonNote(item.Builds))));
 
-        if (!SelectionList<string>.TryPick("Which season?", seasons, out var chosenSeason)) return null;
+        if (!SelectionList<string>.TryPick("Which season?", seasons, out var chosenSeason, icon: SeasonIcon)) return null;
 
         IReadOnlyList<ReleaseEntry> pool = chosenSeason switch
         {
@@ -416,9 +505,17 @@ internal sealed class InteractiveShell(Session session)
         return (chosenSeason, pool);
     }
 
+    private static MarkerInfo SeasonIcon(string season) => season switch
+    {
+        VerifiedOnly => new("✓", Theme.Success),
+        UefnOnly => new("◆", Theme.Cyan),
+        "" => new("≡", Theme.Dim),
+        _ => Theme.ChapterDot(Chapters.OfSeason(season))
+    };
+
     private static string SeasonNote(IReadOnlyList<ReleaseEntry> builds)
     {
-        var count = $"{Format.Count(builds.Count)} builds";
+        var count = $"{Format.Count(builds.Count)} builds".PadRight(9);
         var confirmed = builds.Count(entry => entry.IsVerified);
 
         if (confirmed > 0) return $"{count}   ✓ {confirmed} confirmed";

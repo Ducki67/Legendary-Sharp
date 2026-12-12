@@ -21,6 +21,8 @@ internal sealed class SavedJob
     [JsonPropertyName("skipMissing")] public bool SkipMissing { get; set; }
 
     [JsonPropertyName("paused")] public bool Paused { get; set; }
+
+    [JsonIgnore] public bool Handover { get; set; }
 }
 
 internal sealed class SavedQueue
@@ -28,6 +30,8 @@ internal sealed class SavedQueue
     [JsonPropertyName("processId")] public int ProcessId { get; set; }
 
     [JsonPropertyName("processStartedUtc")] public DateTime ProcessStartedUtc { get; set; }
+
+    [JsonPropertyName("handover")] public bool Handover { get; set; }
 
     [JsonPropertyName("jobs")] public List<SavedJob> Jobs { get; set; } = [];
 }
@@ -79,6 +83,39 @@ internal static class QueueStore
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
         {
         }
+    }
+
+    public static void MarkHandover(AppPaths paths)
+    {
+        var path = Path.Combine(paths.Pending, $"{Environment.ProcessId}.json");
+        if (!File.Exists(path) || Read(path) is not { } queue) return;
+
+        queue.Handover = true;
+
+        try
+        {
+            AtomicFile.WriteAllText(path, JsonSerializer.Serialize(queue, AppJson.Default.SavedQueue));
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+        }
+    }
+
+    public static List<SavedJob> TakeHandovers(AppPaths paths, out List<string> claims)
+    {
+        var jobs = new List<SavedJob>();
+        claims = [];
+        if (!Directory.Exists(paths.Pending)) return jobs;
+
+        foreach (var path in Directory.GetFiles(paths.Pending, "*.json"))
+        {
+            var queue = Read(path);
+            if (queue is not { Handover: true } || IsAlive(queue)) continue;
+
+            Claim(path, claims, jobs);
+        }
+
+        return jobs;
     }
 
     public static List<SavedJob> TakeAbandoned(AppPaths paths, out List<string> claims)
@@ -141,7 +178,10 @@ internal static class QueueStore
         }
 
         claims.Add(claimed);
-        if (Read(claimed) is { } owned) jobs.AddRange(owned.Jobs);
+        if (Read(claimed) is not { } owned) return;
+
+        foreach (var job in owned.Jobs) job.Handover = owned.Handover;
+        jobs.AddRange(owned.Jobs);
     }
 
     private static bool ClaimOwnerAlive(string path)
