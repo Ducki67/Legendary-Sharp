@@ -12,6 +12,18 @@ internal sealed class AppSettings
     public const string MouseScroll = "scroll";
     public const string MouseOff = "off";
 
+    public const string NotifyEach = "each";
+    public const string NotifyAll = "all";
+
+    public const string ClickFolder = "folder";
+    public const string ClickApp = "app";
+    public const string ClickNothing = "none";
+
+    public const string DoneNothing = "nothing";
+    public const string DoneClose = "close";
+    public const string DoneSleep = "sleep";
+    public const string DoneShutDown = "shutdown";
+
     [JsonPropertyName("installRoot")] public string InstallRoot { get; set; } = string.Empty;
 
     [JsonPropertyName("libraryRoots")] public List<string> LibraryRoots { get; set; } = [];
@@ -31,6 +43,30 @@ internal sealed class AppSettings
     [JsonPropertyName("mouse")] public string Mouse { get; set; } = MouseFull;
 
     [JsonPropertyName("easeOff")] public bool EaseOff { get; set; } = true;
+
+    [JsonPropertyName("trayIcon")] public bool TrayIcon { get; set; }
+
+    [JsonPropertyName("notify")] public bool Notify { get; set; }
+
+    [JsonPropertyName("notifyWhen")] public string NotifyWhen { get; set; } = NotifyEach;
+
+    [JsonPropertyName("notifyAt")] public List<int> NotifyAt { get; set; } = [];
+
+    [JsonPropertyName("notifyProblems")] public bool NotifyProblems { get; set; } = true;
+
+    [JsonPropertyName("notifySound")] public bool NotifySound { get; set; } = true;
+
+    [JsonPropertyName("notifyClick")] public string NotifyClick { get; set; } = ClickFolder;
+
+    [JsonPropertyName("backgroundWorkers")] public int BackgroundWorkers { get; set; } = 8;
+
+    [JsonPropertyName("whenDone")] public string WhenDone { get; set; } = DoneNothing;
+
+    [JsonPropertyName("diskGuardGiB")] public int DiskGuardGiB { get; set; } = 5;
+
+    [JsonPropertyName("startAnimation")] public bool StartAnimation { get; set; } = true;
+
+    [JsonPropertyName("seenVersion")] public string SeenVersion { get; set; } = string.Empty;
 
     [JsonIgnore] public PointerMode Pointer => Mouse switch
     {
@@ -82,6 +118,7 @@ internal sealed class AppSettings
 
             loaded.LibraryRoots ??= [];
             loaded.Mirrors ??= [];
+            loaded.NotifyAt ??= [];
             return loaded;
         }
         catch (Exception error) when (error is JsonException or IOException)
@@ -103,6 +140,17 @@ internal sealed class AppSettings
         OfferUefn = defaults.OfferUefn;
         Mouse = defaults.Mouse;
         EaseOff = defaults.EaseOff;
+        TrayIcon = defaults.TrayIcon;
+        Notify = defaults.Notify;
+        NotifyWhen = defaults.NotifyWhen;
+        NotifyAt = defaults.NotifyAt;
+        NotifyProblems = defaults.NotifyProblems;
+        NotifySound = defaults.NotifySound;
+        NotifyClick = defaults.NotifyClick;
+        BackgroundWorkers = defaults.BackgroundWorkers;
+        WhenDone = defaults.WhenDone;
+        DiskGuardGiB = defaults.DiskGuardGiB;
+        StartAnimation = defaults.StartAnimation;
     }
 
     public void Save(AppPaths paths)

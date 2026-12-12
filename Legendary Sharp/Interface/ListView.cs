@@ -25,6 +25,7 @@ internal abstract class ListView<T>
         Choices = choices;
         Hint = hint;
         Filtered = [.. Enumerable.Range(0, choices.Count)];
+        Move(0);
     }
 
     protected string Title { get; }
@@ -48,6 +49,8 @@ internal abstract class ListView<T>
     protected virtual ConsoleKey ClickKey => ConsoleKey.Enter;
 
     protected virtual Func<IReadOnlyList<string>>? Banner => null;
+
+    protected virtual IReadOnlyList<string> Footer(int choiceIndex) => [];
 
     protected abstract MarkerInfo Marker(int choiceIndex);
 
@@ -132,12 +135,36 @@ internal abstract class ListView<T>
         }
     }
 
+    private bool IsGroup(int row) => Choices[Filtered[row]].IsGroup;
+
+    protected void Focus(Predicate<T> match)
+    {
+        var row = Filtered.FindIndex(index => !Choices[index].IsGroup && match(Choices[index].Value));
+        if (row >= 0) Move(row - Cursor);
+    }
+
     private void Move(int delta)
     {
         if (Filtered.Count == 0) return;
-        Cursor = Math.Clamp(Cursor + delta, 0, Filtered.Count - 1);
+
+        var target = Math.Clamp(Cursor + delta, 0, Filtered.Count - 1);
+        var step = delta >= 0 ? 1 : -1;
+        var probe = target;
+
+        while (probe >= 0 && probe < Filtered.Count && IsGroup(probe)) probe += step;
+
+        if (probe < 0 || probe >= Filtered.Count)
+        {
+            probe = target;
+            while (probe >= 0 && probe < Filtered.Count && IsGroup(probe)) probe -= step;
+        }
+
+        if (probe < 0 || probe >= Filtered.Count) return;
+
+        Cursor = probe;
         var visible = Math.Min(_capacity, Filtered.Count);
-        if (Cursor < Offset) Offset = Cursor;
+        var top = Cursor > 0 && IsGroup(Cursor - 1) ? Cursor - 1 : Cursor;
+        if (top < Offset) Offset = top;
         else if (Cursor >= Offset + visible) Offset = Cursor - visible + 1;
     }
 
@@ -159,11 +186,15 @@ internal abstract class ListView<T>
         var needle = Query.ToLowerInvariant();
 
         for (var i = 0; i < Choices.Count; i++)
+        {
+            if (needle.Length > 0 && Choices[i].IsGroup) continue;
             if (needle.Length == 0 || Choices[i].SearchKey.Contains(needle, StringComparison.Ordinal))
                 Filtered.Add(i);
+        }
 
         Cursor = 0;
         Offset = 0;
+        Move(0);
     }
 
     private void Render()
@@ -214,6 +245,7 @@ internal abstract class ListView<T>
             case PointerAction.Click:
                 var row = input.Row - _frameTop - _bannerLines - 2;
                 if (row < 0 || row >= _visibleCount || row >= Filtered.Count - Offset) return false;
+                if (IsGroup(Offset + row)) return false;
 
                 Cursor = Offset + row;
                 return HandleKey(new ConsoleKeyInfo('\0', ClickKey, false, false, false), out accepted);
@@ -235,8 +267,9 @@ internal abstract class ListView<T>
         var content = Math.Max(24, ConsoleEx.Width - Output.Indent.Length - 3);
         var banner = Banner?.Invoke() ?? [];
         var status = Status;
+        var footer = CurrentChoice is { } current ? Footer(current) : [];
         _bannerLines = banner.Count;
-        _capacity = Math.Clamp(room - 1 - banner.Count - 4 - (status is null ? 0 : 1), 3, 16);
+        _capacity = Math.Clamp(room - 1 - banner.Count - 4 - (status is null ? 0 : 1) - footer.Count, 3, 20);
 
         var lines = new List<string>(banner) { Heading(content), string.Empty };
 
@@ -253,7 +286,7 @@ internal abstract class ListView<T>
             _visibleCount = visible;
 
             var labelWidth = Math.Min(
-                Filtered.Select(index => Choices[index].Label.Length).DefaultIfEmpty(0).Max(),
+                Filtered.Where(index => !Choices[index].IsGroup).Select(index => Choices[index].Label.Length).DefaultIfEmpty(0).Max(),
                 Math.Max(14, content / 2));
 
             for (var row = 0; row < visible; row++)
@@ -262,24 +295,29 @@ internal abstract class ListView<T>
 
         lines.Add(string.Empty);
 
+        if (footer.Count > 0)
+        {
+            lines.AddRange(footer);
+            lines.Add(string.Empty);
+        }
+
         if (status is not null)
             lines.Add(Output.Indent + Theme.Paint(Format.Truncate(status, content), Theme.Cyan));
 
-        lines.Add(Output.Indent + Theme.Paint(Format.Truncate(Hint, content), Theme.Muted));
+        lines.Add(Output.Indent + Output.KeyHint(Hint, content));
         return lines;
     }
 
     private string Heading(int content)
     {
-        var line = new StyledLine().Add(Title, Theme.Text, bold: true);
+        var notes = new List<string>();
+        if (Query.Length > 0) notes.Add("filter: " + Format.Truncate(Query, 30));
 
-        if (Query.Length > 0)
-            line.Add("  filter: " + Format.Truncate(Query, 30), Theme.Cyan);
+        var total = Choices.Count(choice => !choice.IsGroup);
+        var shown = Filtered.Count(index => !Choices[index].IsGroup);
+        if (shown > 0 && shown != total) notes.Add($"{shown} of {total}");
 
-        if (Filtered.Count > 0 && Filtered.Count != Choices.Count)
-            line.Add($"  ({Filtered.Count} of {Choices.Count})", Theme.Muted);
-
-        return Output.Indent + line.Build();
+        return Output.Heading(Format.Truncate(Title, Math.Max(10, content - 20)), string.Join("   ", notes));
     }
 
     private string Entry(int index, int labelWidth, int content, int visible)
@@ -287,6 +325,14 @@ internal abstract class ListView<T>
         var choiceIndex = Filtered[index];
         var choice = Choices[choiceIndex];
         var active = index == Cursor;
+
+        if (choice.IsGroup)
+        {
+            var name = choice.Label.ToUpperInvariant();
+            var rule = Math.Max(0, Math.Min(ConsoleEx.Width - 1, 110) - Output.Indent.Length - name.Length - 4);
+            return Output.Indent + " " + Theme.Emphasis(name, Theme.Accent) + " " + Output.GradientRule(rule, 0.22d);
+        }
+
         var marker = Marker(choiceIndex);
 
         var line = new StyledLine().Add(active ? " ❯ " : "   ", Theme.Accent, bold: true);
@@ -298,7 +344,7 @@ internal abstract class ListView<T>
 
         if (choice.Description is { } description)
             line.Add(Format.Truncate(description, Math.Max(0, content - line.Length - 1)),
-                active ? Theme.Dim : Theme.Muted);
+                choice.Tint ?? (active ? Theme.Dim : Theme.Muted));
 
         line.Pad(content);
         return Output.Indent + line.Build(active ? Theme.Highlight : null) + Scrollbar(index, visible);

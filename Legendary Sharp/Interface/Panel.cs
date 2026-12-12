@@ -21,20 +21,22 @@ internal sealed class Panel
         if (_entries.Count == 0) return;
 
         var keyWidth = _entries.Where(entry => !entry.IsGap).Select(entry => entry.Key.Length).DefaultIfEmpty(0).Max();
-        var valueWidth = Math.Max(10, ConsoleEx.Width - Output.Indent.Length - keyWidth - 7);
+        var card = new Card(string.Empty, Theme.Accent);
 
         foreach (var entry in _entries)
         {
             if (entry.IsGap)
             {
-                ConsoleEx.WriteLine(Output.Indent + Theme.Paint("│", Theme.Line));
+                card.Line(string.Empty, Theme.Text);
                 continue;
             }
 
-            ConsoleEx.WriteLine(Output.Indent + Theme.Paint("│", Theme.Line) + "  "
-                                + Theme.Paint(entry.Key.PadRight(keyWidth + 3), Theme.Muted)
-                                + Theme.Paint(Format.Truncate(entry.Value, valueWidth), entry.Color ?? Theme.Text));
+            card.Line(new StyledLine()
+                .Add(entry.Key.PadRight(keyWidth + 3), Theme.Muted)
+                .Add(entry.Value, entry.Color ?? Theme.Text));
         }
+
+        ConsoleEx.WriteBlock(card.Box(Math.Min(ConsoleEx.Width - Output.Indent.Length - 1, 100)));
     }
 
     private readonly record struct Entry(string Key, string Value, Color? Color, bool IsGap);

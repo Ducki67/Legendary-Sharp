@@ -33,11 +33,11 @@ internal sealed class BrowseScreen(Session session, Func<ReleaseEntry, Cancellat
 
         while (true)
         {
-            InteractiveShell.Header();
+            InteractiveShell.Header("Browse releases");
 
             if (!SelectionList<ReleaseEntry>.TryPick("Browse every known build", choices, out var entry,
                     $"{Hints.Move}   {Hints.Jump}   type to filter   {Hints.Open}   esc back",
-                    status)) return;
+                    status, icon: item => Theme.ChapterDot(Chapters.OfSeason(item.Season)))) return;
 
             if (!await InspectAsync(entry, cancellation).ConfigureAwait(false)) return;
         }
@@ -62,7 +62,7 @@ internal sealed class BrowseScreen(Session session, Func<ReleaseEntry, Cancellat
     {
         while (true)
         {
-            InteractiveShell.Header();
+            InteractiveShell.Header("Browse releases");
             Output.Section(entry.Version);
 
             var panel = new Panel()

@@ -51,7 +51,8 @@ internal sealed class MultiSelectList<T> : ListView<T>
     protected override ConsoleKey ClickKey => ConsoleKey.Spacebar;
 
     protected override MarkerInfo Marker(int choiceIndex) =>
-        _checked.Contains(choiceIndex)
+        Choices[choiceIndex].IsGroup ? MarkerInfo.None
+        : _checked.Contains(choiceIndex)
             ? new MarkerInfo("◉", Theme.Success)
             : new MarkerInfo("○", Theme.Muted);
 
@@ -75,7 +76,7 @@ internal sealed class MultiSelectList<T> : ListView<T>
         switch (key.Key)
         {
             case ConsoleKey.A:
-                foreach (var i in Filtered) _checked.Add(i);
+                foreach (var i in Filtered.Where(i => !Choices[i].IsGroup)) _checked.Add(i);
                 return true;
             case ConsoleKey.N:
                 foreach (var i in Filtered) _checked.Remove(i);

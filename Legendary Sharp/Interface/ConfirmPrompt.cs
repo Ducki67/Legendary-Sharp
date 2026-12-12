@@ -71,7 +71,7 @@ internal sealed class ConfirmPrompt
         var lines = new List<string>
         {
             Output.Indent + line.Build() + Option("Yes", _value) + "  " + Option("No", !_value),
-            Output.Indent + Theme.Paint("←→ switch   y / n   ⏎ confirm   esc cancel", Theme.Muted)
+            Output.Indent + "  " + Output.KeyHint("←→ switch   y/n pick   ⏎ confirm   esc cancel", ConsoleEx.Width - 6)
         };
 
         _renderedLines = ConsoleEx.Repaint(_renderedLines, lines);
@@ -79,8 +79,8 @@ internal sealed class ConfirmPrompt
 
     private static string Option(string label, bool active) =>
         active
-            ? new StyledLine().Add(" " + label + " ", Theme.Text, bold: true).Build(Theme.Highlight)
-            : new StyledLine().Add(" " + label + " ", Theme.Muted).Build();
+            ? new StyledLine().Add("  " + label + "  ", Theme.Text, bold: true).Build(Theme.AccentSoft)
+            : new StyledLine().Add("  " + label + "  ", Theme.Muted).Build(Theme.Highlight);
 
     private void Clear()
     {

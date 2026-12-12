@@ -1,5 +1,6 @@
 using System.Buffers;
 using System.Net;
+using System.Net.NetworkInformation;
 using Legendary_Sharp.Downloader.Manifest;
 
 namespace Legendary_Sharp.Downloader;
@@ -17,6 +18,8 @@ internal sealed class ChunkSource : IDisposable
     private const string ContentFolder = "/Content";
 
     private static readonly TimeSpan LongestBackoff = TimeSpan.FromSeconds(15);
+    private static readonly TimeSpan ReachTimeout = TimeSpan.FromSeconds(8);
+    private static readonly TimeSpan ReconnectDelay = TimeSpan.FromSeconds(5);
 
     private readonly HttpClient _client;
     private readonly string[] _mirrors;
@@ -24,8 +27,13 @@ internal sealed class ChunkSource : IDisposable
     private readonly int _attempts;
     private readonly TimeSpan _stallTimeout;
 
+    private readonly CancellationTokenSource _closing = new();
+    private readonly Lock _reconnectGate = new();
+
     private long _transferred;
     private int _cursor;
+    private int _offline;
+    private Task? _reconnect;
 
     public ChunkSource(IReadOnlyList<string> mirrors, int connections, TimeSpan stallTimeout, int attempts = 10)
     {
@@ -51,6 +59,8 @@ internal sealed class ChunkSource : IDisposable
     }
 
     public long Transferred => Interlocked.Read(ref _transferred);
+
+    public bool IsOffline => Volatile.Read(ref _offline) == 1;
 
     public async Task<byte[]> FetchAsync(ChunkInfo chunk, BuildManifest manifest, CancellationToken cancellation)
     {
@@ -83,6 +93,16 @@ internal sealed class ChunkSource : IDisposable
             catch (Exception error) when (!cancellation.IsCancellationRequested)
             {
                 last = error;
+
+                if ((IsConnectionError(error) || failures >= 2) &&
+                    !await ReachableAsync(mirrors, cancellation).ConfigureAwait(false))
+                {
+                    await WaitForInternetAsync(mirrors, cancellation).ConfigureAwait(false);
+                    failures = 0;
+                    attempt--;
+                    continue;
+                }
+
                 await Task.Delay(Backoff(failures++), cancellation).ConfigureAwait(false);
             }
         }
@@ -170,6 +190,69 @@ internal sealed class ChunkSource : IDisposable
         return answered ? ChunkPresence.Gone : ChunkPresence.Unreachable;
     }
 
+    private Task WaitForInternetAsync(string[] mirrors, CancellationToken cancellation)
+    {
+        Task reconnect;
+
+        lock (_reconnectGate)
+        {
+            if (_reconnect is null || _reconnect.IsCompleted) _reconnect = Task.Run(() => ReconnectAsync(mirrors));
+            reconnect = _reconnect;
+        }
+
+        return reconnect.WaitAsync(cancellation);
+    }
+
+    private async Task ReconnectAsync(string[] mirrors)
+    {
+        Volatile.Write(ref _offline, 1);
+
+        try
+        {
+            while (!await ReachableAsync(mirrors, _closing.Token).ConfigureAwait(false))
+                await Task.Delay(ReconnectDelay, _closing.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        finally
+        {
+            Volatile.Write(ref _offline, 0);
+        }
+    }
+
+    private async Task<bool> ReachableAsync(string[] mirrors, CancellationToken cancellation)
+    {
+        if (!NetworkInterface.GetIsNetworkAvailable()) return false;
+
+        foreach (var mirror in mirrors)
+        {
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
+            timeout.CancelAfter(ReachTimeout);
+
+            try
+            {
+                using var request = new HttpRequestMessage(HttpMethod.Head, mirror + "/");
+                using var response = await _client
+                    .SendAsync(request, HttpCompletionOption.ResponseHeadersRead, timeout.Token)
+                    .ConfigureAwait(false);
+                return true;
+            }
+            catch (OperationCanceledException) when (cancellation.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception error) when (error is HttpRequestException or OperationCanceledException or IOException)
+            {
+            }
+        }
+
+        return false;
+    }
+
+    private static bool IsConnectionError(Exception error) =>
+        error is HttpRequestException { HttpRequestError: HttpRequestError.NameResolutionError or HttpRequestError.ConnectionError };
+
     private string[] Mirrors(BuildManifest manifest) => manifest.IsContentBuild ? _contentMirrors : _mirrors;
 
     private static string ContentMirror(string mirror) =>
@@ -188,7 +271,12 @@ internal sealed class ChunkSource : IDisposable
     private static bool IsGone(HttpStatusCode? status) =>
         status is HttpStatusCode.NotFound or HttpStatusCode.Forbidden or HttpStatusCode.Gone;
 
-    public void Dispose() => _client.Dispose();
+    public void Dispose()
+    {
+        _closing.Cancel();
+        _client.Dispose();
+        _closing.Dispose();
+    }
 }
 
 internal class ChunkDownloadException(string message, Exception? inner = null) : Exception(message, inner);

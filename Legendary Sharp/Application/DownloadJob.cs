@@ -54,6 +54,7 @@ internal sealed class DownloadJob(DownloadRequest request, string root, Download
     private CancellationTokenSource? _run;
     private bool _cancelRequested;
     private bool _discardRequested;
+    private string? _pauseNote;
 
     public Guid Id { get; } = Guid.NewGuid();
 
@@ -111,6 +112,7 @@ internal sealed class DownloadJob(DownloadRequest request, string root, Download
             _run = run;
             _cancelRequested = false;
             _discardRequested = false;
+            _pauseNote = null;
             _state = JobState.Waiting;
             _message = string.Empty;
             _progress = null;
@@ -173,6 +175,21 @@ internal sealed class DownloadJob(DownloadRequest request, string root, Download
     public void Offer(UefnRelease? release)
     {
         lock (_gate) _uefn = release;
+    }
+
+    public void PauseFor(string note)
+    {
+        lock (_gate) _pauseNote = note;
+    }
+
+    public string? TakePauseNote()
+    {
+        lock (_gate)
+        {
+            var note = _pauseNote;
+            _pauseNote = null;
+            return note;
+        }
     }
 
     public void Note(string message)

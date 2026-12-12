@@ -25,6 +25,11 @@ internal sealed class DownloadsScreen(Session session)
         Back
     }
 
+    private const int SpeedSamples = 60;
+
+    private readonly Dictionary<Guid, List<double>> _speeds = [];
+    private DateTime _sampled = DateTime.MinValue;
+
     private Guid? _selected;
     private int _rendered;
     private int _frameTop;
@@ -33,6 +38,7 @@ internal sealed class DownloadsScreen(Session session)
     private int _room;
     private int _rows = 12;
     private string _last = string.Empty;
+    private bool _background;
 
     public async Task ShowQueuedAsync(DownloadJob? job, CancellationToken cancellation)
     {
@@ -51,11 +57,22 @@ internal sealed class DownloadsScreen(Session session)
 
         while (true)
         {
-            InteractiveShell.Header();
+            InteractiveShell.Header("Downloads");
             _rendered = 0;
             _last = string.Empty;
 
             var chosen = Watch(cancellation);
+
+            if (_background)
+            {
+                _background = false;
+                Output.Blank();
+                if (Prompt.Ask("Close the window and keep downloading in the background?") != true) continue;
+
+                session.SendToBackground = true;
+                return;
+            }
+
             if (chosen is null) return;
 
             await ActAsync(chosen, cancellation).ConfigureAwait(false);
@@ -88,6 +105,11 @@ internal sealed class DownloadsScreen(Session session)
 
                     var outcome = Handle(input, jobs);
                     if (outcome == Outcome.Leave) return Erase(null);
+                    if (outcome == Outcome.Background)
+                    {
+                        _background = true;
+                        return Erase(null);
+                    }
                     if (outcome == Outcome.Open) return Erase(jobs.FirstOrDefault(job => job.Id == _selected));
                     break;
                 }
@@ -105,7 +127,8 @@ internal sealed class DownloadsScreen(Session session)
     {
         Stay,
         Open,
-        Leave
+        Leave,
+        Background
     }
 
     private Outcome Handle(InputEvent input, IReadOnlyList<JobView> jobs)
@@ -159,6 +182,9 @@ internal sealed class DownloadsScreen(Session session)
             case ConsoleKey.C:
                 session.Downloads.ClearFinished();
                 return Outcome.Stay;
+            case ConsoleKey.B when input.Key.Modifiers.HasFlag(ConsoleModifiers.Control) && Tray.Supported &&
+                                   jobs.Any(job => !job.IsFinished):
+                return Outcome.Background;
             default:
                 return Outcome.Stay;
         }
@@ -220,7 +246,9 @@ internal sealed class DownloadsScreen(Session session)
         }
 
         var selected = jobs.FirstOrDefault(job => job.Id == _selected) ?? jobs[0];
-        lines.AddRange(Detail(selected));
+        Sample(jobs);
+        lines.AddRange(Detail(selected, _speeds.GetValueOrDefault(selected.Id),
+            session.Http.IsOffline && selected.State == JobState.Running));
         lines.Add(string.Empty);
 
         _listTop = lines.Count;
@@ -239,15 +267,14 @@ internal sealed class DownloadsScreen(Session session)
             lines.Add(Output.Indent + Theme.Paint($"   {_offset + 1} to {_offset + rows} of {jobs.Count}", Theme.Muted));
 
         lines.Add(string.Empty);
-        lines.Add(Output.Indent + Theme.Paint(Format.Truncate(
-            $"{Hints.Move}   ⏎ actions   space pause or resume   c clear finished   esc back",
-            ConsoleEx.Width - Output.Indent.Length - 1), Theme.Muted));
+        lines.Add(Output.Indent + Output.KeyHint(
+            $"{Hints.Move}   ⏎ actions   space pause   c clear done{(Tray.Supported ? "   ctrl+b background" : string.Empty)}   esc back",
+            ConsoleEx.Width - Output.Indent.Length - 1));
         return lines;
     }
 
     private static string Title(IReadOnlyList<JobView> jobs)
     {
-        var line = Output.Indent + Theme.Emphasis("▌", Theme.Accent) + " " + Theme.Emphasis("Downloads", Theme.Text);
 
         var queued = jobs.Count(job => job.State is JobState.Queued or JobState.Waiting);
         var paused = jobs.Count(job => job.State == JobState.Paused);
@@ -259,50 +286,83 @@ internal sealed class DownloadsScreen(Session session)
         if (paused > 0) parts.Add($"{paused} paused");
         if (waiting > 0) parts.Add($"{Format.Bytes(waiting)} left to download");
 
-        return parts.Count == 0 ? line : line + "   " + Theme.Paint(string.Join("  ·  ", parts), Theme.Muted);
+        return Output.Heading("Downloads", string.Join("  ·  ", parts));
     }
 
-    private static List<string> Detail(JobView job)
+    private void Sample(IReadOnlyList<JobView> jobs)
     {
-        var lines = new List<string> { Field("Download", job.Title, Theme.Cyan) };
-        var bar = Math.Clamp(ConsoleEx.Width - 40, 12, 48);
+        if (DateTime.UtcNow - _sampled < TimeSpan.FromSeconds(1)) return;
+        _sampled = DateTime.UtcNow;
+
+        foreach (var job in jobs)
+        {
+            if (job is not { State: JobState.Running, Progress: { IsWriting: false } progress }) continue;
+
+            if (!_speeds.TryGetValue(job.Id, out var samples)) _speeds[job.Id] = samples = [];
+            samples.Add(progress.BytesPerSecond);
+            if (samples.Count > SpeedSamples) samples.RemoveAt(0);
+        }
+    }
+
+    private static List<string> Detail(JobView job, IReadOnlyList<double>? speeds, bool offline)
+    {
+        var width = Math.Min(ConsoleEx.Width - Output.Indent.Length - 1, 110);
+        var inner = Card.Inner(1, width);
+        var card = new Card(job.Title, job.State == JobState.Running ? Theme.Cyan : Colour(job));
 
         if (job is { State: JobState.Running, Progress: { } p })
         {
             var easing = p.Easing.Length > 0 ? $", eased off because {p.Easing}" : string.Empty;
+            var percent = Format.Percent(p.Fraction);
+            var left = $"   {Format.Duration(p.Eta)} left";
+            var bar = Math.Max(10, inner - percent.Length - left.Length - 2);
 
-            lines.Add(Output.Indent + Theme.Paint("│", Theme.Line) + "  " + Output.ProgressBar(p.Fraction, bar) + "  " +
-                      Theme.Emphasis(Format.Percent(p.Fraction), Theme.Text) +
-                      Theme.Paint($"   {Format.Duration(p.Eta)} left", Theme.Muted));
-            lines.Add(Field("Downloaded", $"{Format.Bytes(p.DownloadedBytes)} of {Format.Bytes(p.TotalDownloadBytes)}" +
+            card.Line(new StyledLine()
+                .Raw(Output.ProgressBar(p.Fraction, bar), new string(' ', bar))
+                .Add("  " + percent, Theme.Text, bold: true)
+                .Add(left, Theme.Muted));
+            card.Line(string.Empty, Theme.Text);
+            card.Line(Field("Downloaded", $"{Format.Bytes(p.DownloadedBytes)} of {Format.Bytes(p.TotalDownloadBytes)}" +
                                           $"   at {Format.Rate(p.BytesPerSecond)}", Theme.Text));
-            lines.Add(Field("Files", $"{Format.Count(p.FilesDone)} of {Format.Count(p.FilesTotal)}" +
+
+            if (speeds is { Count: > 1 })
+            {
+                var peak = $"  peak {Format.Rate(speeds.Max())}";
+                var spark = Math.Clamp(inner - 12 - peak.Length, 8, SpeedSamples);
+                card.Line(new StyledLine()
+                    .Add("Speed".PadRight(12), Theme.Muted)
+                    .Raw(Output.Sparkline(speeds, spark), new string(' ', spark))
+                    .Add(peak, Theme.Muted));
+            }
+
+            card.Line(Field("Files", $"{Format.Count(p.FilesDone)} of {Format.Count(p.FilesTotal)}" +
                                      $"   disk {Format.Rate(p.WriteBytesPerSecond)}", Theme.Text));
             if (p.IsWriting)
-                lines.Add(Field("Status", "everything is downloaded, writing the last files to disk", Theme.Muted));
-            lines.Add(Field("Workers", $"{p.ActiveWorkers} busy, {p.WorkerLimit} allowed{easing}",
+                card.Line(Field("Status", "everything is downloaded, writing the last files to disk", Theme.Muted));
+            card.Line(Field("Workers", $"{p.ActiveWorkers} busy, {p.WorkerLimit} allowed{easing}",
                 p.Easing.Length > 0 ? Theme.Warning : Theme.Text));
+            if (offline)
+                card.Line(Field("Internet", "no connection, it carries on by itself when it is back", Theme.Warning));
         }
         else if (job is { State: JobState.Waiting, Blocker: { } blocker })
         {
             var progress = blocker.StartedUtc is null ? "getting ready" : Format.Percent(blocker.Fraction);
-            lines.Add(Field("Status", $"waiting for another window, it is downloading {blocker.Build} ({progress})",
+            card.Line(Field("Status", $"waiting for another window, it is downloading {blocker.Build} ({progress})",
                 Theme.Muted));
         }
         else
         {
-            lines.Add(Field("Status", Describe(job), Colour(job)));
-            if (job.Message.Length > 0) lines.Add(Field("", job.Message, Theme.Dim));
-            if (job.Uefn is { } uefn) lines.Add(Field("", $"{uefn.Display} is available, open actions to add it", Theme.Cyan));
+            card.Line(Field("Status", Describe(job), Colour(job)));
+            if (job.Message.Length > 0) card.Line(Field("", job.Message, Theme.Dim));
+            if (job.Uefn is { } uefn) card.Line(Field("", $"{uefn.Display} is available, open actions to add it", Theme.Cyan));
         }
 
-        lines.Add(Field("Folder", job.Root, Theme.Dim));
-        return lines;
+        card.Line(Field("Folder", job.Root, Theme.Dim));
+        return card.Box(width);
     }
 
-    private static string Field(string key, string value, Color color) =>
-        Output.Indent + Theme.Paint("│", Theme.Line) + "  " + Theme.Paint(key.PadRight(12), Theme.Muted) +
-        Theme.Paint(Format.Truncate(value, Math.Max(10, ConsoleEx.Width - 20)), color);
+    private static StyledLine Field(string key, string value, Color color) =>
+        new StyledLine().Add(key.PadRight(12), Theme.Muted).Add(value, color);
 
     private static string Row(JobView job, bool active, int width)
     {

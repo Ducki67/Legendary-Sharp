@@ -7,9 +7,11 @@ namespace Legendary_Sharp.Application;
 internal sealed class DownloadManager : IDisposable
 {
     internal const string DeletingMessage = "Deleting the files it created...";
+    internal const string DiskGuardNote = "Paused, the drive is almost full";
 
     private static readonly TimeSpan TurnCheck = TimeSpan.FromSeconds(1);
     private static readonly TimeSpan ShutdownGrace = TimeSpan.FromSeconds(5);
+    private static readonly long DiskCheckMilliseconds = 5000;
 
     private readonly Session _session;
     private readonly Lock _gate = new();
@@ -226,12 +228,24 @@ internal sealed class DownloadManager : IDisposable
             var throttle = new Throttle(job.Options.Workers);
             using var monitor = _session.Settings.EaseOff ? LoadMonitor.Watch(throttle) : null;
 
+            var guard = _session.Settings.DiskGuardGiB * 1024L * 1024L * 1024L;
+            var nextDiskCheck = 0L;
+
             var result = await new DownloadEngine(job.Options)
                 .RunAsync(job.Plan, resume, progress =>
                 {
                     job.Report(progress);
                     lease.Report(progress);
                     Taskbar.Progress(progress.Fraction);
+
+                    var now = Environment.TickCount64;
+                    if (guard <= 0 || now < Interlocked.Read(ref nextDiskCheck)) return;
+
+                    Interlocked.Exchange(ref nextDiskCheck, now + DiskCheckMilliseconds);
+                    if (FreeSpace(job.Root) is not { } free || free >= guard) return;
+
+                    job.PauseFor($"{DiskGuardNote}, {Format.Bytes(free)} left. Free up some space, then resume it.");
+                    job.Stop(cancel: false);
                 }, run.Token, throttle)
                 .ConfigureAwait(false);
 
@@ -251,7 +265,7 @@ internal sealed class DownloadManager : IDisposable
                 await DiscardAsync(job, job.DiscardRequested).ConfigureAwait(false);
             else
             {
-                job.Move(JobState.Paused, "Paused, progress is saved.");
+                job.Move(JobState.Paused, job.TakePauseNote() ?? "Paused, progress is saved.");
                 Taskbar.Paused(job.View().Fraction);
             }
         }
@@ -270,6 +284,19 @@ internal sealed class DownloadManager : IDisposable
         {
             job.End();
             Changed();
+        }
+    }
+
+    private static long? FreeSpace(string folder)
+    {
+        try
+        {
+            var root = Path.GetPathRoot(Path.GetFullPath(folder));
+            return string.IsNullOrEmpty(root) ? null : new DriveInfo(root).AvailableFreeSpace;
+        }
+        catch (Exception error) when (error is IOException or ArgumentException or UnauthorizedAccessException)
+        {
+            return null;
         }
     }
 

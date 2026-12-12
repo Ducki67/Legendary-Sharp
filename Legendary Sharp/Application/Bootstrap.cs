@@ -4,6 +4,15 @@ namespace Legendary_Sharp.Application;
 
 internal static class Bootstrap
 {
+    private static void CloseFromTray()
+    {
+        ConsoleEx.LeaveAppScreen();
+        ConsoleEx.ShowCursor();
+        ConsoleInput.Restore();
+        Output.Line(Theme.Paint("Every download is done, so " + AppInfo.Name + " closed itself.", Theme.Cyan));
+        Environment.Exit(0);
+    }
+
     public static async Task<int> RunAsync(string[] args)
     {
         ConsoleEx.Initialise();
@@ -13,6 +22,11 @@ internal static class Bootstrap
             eventArgs.Cancel = true;
             Interrupt.Signal();
         };
+
+        if (args is [BackgroundMode.Flag]) return await BackgroundMode.RunAsync().ConfigureAwait(false);
+
+        var fromTray = args is [BackgroundMode.OpenFlag];
+        if (fromTray) args = [];
 
         if (args.Length > 0) return await CommandLine.RunAsync(args).ConfigureAwait(false);
 
@@ -39,11 +53,20 @@ internal static class Bootstrap
         try
         {
             using var session = Session.Create();
+            using var companion = new Companion(session, false, Tray.FocusConsole, CloseFromTray);
             ConsoleEx.ApplyPointer(session.Settings.Pointer);
             Updater.CleanUp(session.Paths);
 
-            var shell = new InteractiveShell(session);
+            var shell = new InteractiveShell(session, fromTray);
             var code = await shell.RunAsync().ConfigureAwait(false);
+
+            if (session.SendToBackground)
+            {
+                companion.Dispose();
+                session.Dispose();
+                QueueStore.MarkHandover(session.Paths);
+                if (!BackgroundMode.IsRunning()) BackgroundMode.Launch();
+            }
 
             ConsoleEx.LeaveAppScreen();
             if (shell.Farewell is { } farewell) Output.Line(Theme.Paint(farewell, Theme.Cyan));

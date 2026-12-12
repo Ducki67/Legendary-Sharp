@@ -7,6 +7,7 @@ internal sealed class Session : IDisposable
 {
     private ReleaseCatalog? _catalog;
     private UefnCatalog? _uefnCatalog;
+    private int _disposed;
 
     private Session(AppPaths paths, AppSettings settings, ChunkSource http)
     {
@@ -23,6 +24,10 @@ internal sealed class Session : IDisposable
     public ChunkSource Http { get; }
 
     public DownloadManager Downloads { get; }
+
+    public int? WorkerCap { get; set; }
+
+    public bool SendToBackground { get; set; }
 
     public static Session Create()
     {
@@ -63,13 +68,15 @@ internal sealed class Session : IDisposable
         {
             InstallRoot = installRoot,
             Mirrors = Settings.EffectiveMirrors,
-            Workers = Math.Clamp(workers ?? Settings.Workers, 1, 64),
+            Workers = Math.Clamp(Math.Min(workers ?? Settings.Workers, WorkerCap ?? int.MaxValue), 1, 64),
             CacheBudgetBytes = Math.Max(64, cacheBudgetMiB ?? Settings.CacheBudgetMiB) * 1024L * 1024L,
             SkipMissing = skipMissing
         };
 
     public void Dispose()
     {
+        if (Interlocked.Exchange(ref _disposed, 1) == 1) return;
+
         Downloads.Dispose();
         Http.Dispose();
     }

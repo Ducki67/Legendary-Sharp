@@ -24,6 +24,7 @@ internal sealed class LibraryScreen(Session session)
 
     public async Task RunAsync(CancellationToken cancellation)
     {
+        InteractiveShell.Header("My builds");
         var roots = session.Settings.ScanRoots().ToList();
         IReadOnlyList<InstalledBuild> builds;
         IReadOnlyList<UnmanagedBuild> unmanaged;
@@ -51,7 +52,10 @@ internal sealed class LibraryScreen(Session session)
                 new LibraryRow(build, null, null),
                 build.Record.DisplayName,
                 $"{Format.Bytes(build.Record.InstallSize)}  {Status(build, queue, mine)}" +
-                $"{(build.Record.Adopted ? "  added from existing files" : string.Empty)}  {build.Path}"))
+                $"{(build.Record.Adopted ? "  added from existing files" : string.Empty)}  {build.Path}")
+            {
+                Tint = build.Record.IsComplete ? null : Theme.Warning
+            })
             .ToList();
 
         if (unmanaged.Count > 0)
@@ -75,7 +79,10 @@ internal sealed class LibraryScreen(Session session)
             }
         }
 
-        if (!SelectionList<LibraryRow>.TryPick("Which build?", rows, out var row)) return;
+        if (!SelectionList<LibraryRow>.TryPick("Which build?", rows, out var row, icon: item =>
+                item.Managed is { } managed ? Theme.ChapterDot(Chapters.OfVersion(managed.Record.BuildVersion))
+                : item.Probe is { } probe ? Theme.ChapterDot(Chapters.OfVersion(probe.Version))
+                : Theme.ChapterDot(null))) return;
 
         if (row.Other is { } folder)
         {
@@ -117,8 +124,10 @@ internal sealed class LibraryScreen(Session session)
         if (chosen.Record.IsUefn)
             actions.RemoveAll(choice => choice.Value is BuildAction.Uefn or BuildAction.Tags);
 
-        if (!SelectionList<BuildAction>.TryPick(chosen.Record.DisplayName, actions,
-                out var action)) return;
+        InteractiveShell.Header("My builds  ›  " + chosen.Record.DisplayName);
+
+        if (!SelectionList<BuildAction>.TryPick("What should happen with it?", actions,
+                out var action, banner: () => Summary(chosen), icon: ActionIcon)) return;
 
         switch (action)
         {
@@ -634,4 +643,41 @@ internal sealed class LibraryScreen(Session session)
         if (outcome.Failed == 0) Output.Success(outcome.Describe("Deleted"));
         else Output.Warn(outcome.Describe("Deleted"));
     }
+
+    private static List<string> Summary(InstalledBuild build)
+    {
+        var record = build.Record;
+        var chapter = Chapters.OfVersion(record.BuildVersion);
+        var width = Math.Min(ConsoleEx.Width - Output.Indent.Length - 1, 100);
+
+        var status = record.IsComplete
+            ? record.HasUnavailable ? $"complete, {record.Unavailable.Count} files not hosted" : "complete"
+            : "not finished";
+
+        var card = new Card(record.DisplayName, Theme.Chapter(chapter))
+            .Line(new StyledLine().Add("Status".PadRight(10), Theme.Muted)
+                .Add(status, record.IsComplete ? Theme.Success : Theme.Warning))
+            .Line(new StyledLine().Add("Size".PadRight(10), Theme.Muted).Add(Format.Bytes(record.InstallSize), Theme.Text))
+            .Line(new StyledLine().Add("Parts".PadRight(10), Theme.Muted)
+                .Add(record.InstallTags.Count == 0 ? "everything" : $"{record.InstallTags.Count} install tags", Theme.Text)
+                .Add(record.HasUefn ? "   + UEFN" : string.Empty, Theme.Cyan))
+            .Line(new StyledLine().Add("Folder".PadRight(10), Theme.Muted).Add(build.Path, Theme.Dim));
+
+        var lines = card.Box(width);
+        lines.Add(string.Empty);
+        return lines;
+    }
+
+    private static MarkerInfo ActionIcon(BuildAction action) => action switch
+    {
+        BuildAction.Verify => new("✓", Theme.Success),
+        BuildAction.Repair => new("↓", Theme.Cyan),
+        BuildAction.Resume => new("►", Theme.Accent),
+        BuildAction.Uefn => new("◆", Theme.Cyan),
+        BuildAction.Tags => new("≡", Theme.BrandMiddle),
+        BuildAction.Uninstall => new("×", Theme.Danger),
+        BuildAction.Reveal => new("→", Theme.Dim),
+        BuildAction.Add => new("+", Theme.Success),
+        _ => new("←", Theme.Muted)
+    };
 }
