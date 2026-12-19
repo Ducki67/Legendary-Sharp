@@ -338,9 +338,15 @@ internal static class DownloadWorkflow
 
         try
         {
-            var drive = Path.GetPathRoot(Path.GetFullPath(root));
-            if (string.IsNullOrEmpty(drive)) return true;
-            free = new DriveInfo(drive).AvailableFreeSpace;
+            var full = Path.GetFullPath(root);
+            // Linux: Path.GetPathRoot always returns "/", so measure the actual
+            // mount point (longest drive name that prefixes the target path).
+            var mount = DriveInfo.GetDrives()
+                .Where(d => full == d.Name || full.StartsWith(d.Name, StringComparison.Ordinal))
+                .OrderByDescending(d => d.Name.Length)
+                .FirstOrDefault();
+            if (mount is null) return true;
+            free = mount.AvailableFreeSpace;
         }
         catch (Exception error) when (error is ArgumentException or IOException or UnauthorizedAccessException)
         {
