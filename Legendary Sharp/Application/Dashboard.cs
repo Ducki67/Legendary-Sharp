@@ -191,13 +191,11 @@ internal sealed class Dashboard(Session session)
         {
             try
             {
-                var root = Path.GetPathRoot(Path.GetFullPath(folder));
-                if (string.IsNullOrEmpty(root)) return null;
+                var drive = FolderPath.Drive(folder);
+                if (drive is not { IsReady: true }) return null;
 
-                var drive = new DriveInfo(root);
-                if (!drive.IsReady) return null;
-
-                return new DiskStats(drive.Name.TrimEnd('\\', '/'), drive.TotalSize, drive.AvailableFreeSpace);
+                var name = drive.Name.TrimEnd('\\', '/');
+                return new DiskStats(name.Length > 0 ? name : drive.Name, drive.TotalSize, drive.AvailableFreeSpace);
             }
             catch (Exception error) when (error is IOException or ArgumentException or UnauthorizedAccessException)
             {

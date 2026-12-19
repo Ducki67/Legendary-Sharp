@@ -291,8 +291,7 @@ internal sealed class DownloadManager : IDisposable
     {
         try
         {
-            var root = Path.GetPathRoot(Path.GetFullPath(folder));
-            return string.IsNullOrEmpty(root) ? null : new DriveInfo(root).AvailableFreeSpace;
+            return FolderPath.Drive(folder)?.AvailableFreeSpace;
         }
         catch (Exception error) when (error is IOException or ArgumentException or UnauthorizedAccessException)
         {

@@ -338,9 +338,9 @@ internal static class DownloadWorkflow
 
         try
         {
-            var drive = Path.GetPathRoot(Path.GetFullPath(root));
-            if (string.IsNullOrEmpty(drive)) return true;
-            free = new DriveInfo(drive).AvailableFreeSpace;
+            var drive = FolderPath.Drive(root);
+            if (drive is null) return true;
+            free = drive.AvailableFreeSpace;
         }
         catch (Exception error) when (error is ArgumentException or IOException or UnauthorizedAccessException)
         {
