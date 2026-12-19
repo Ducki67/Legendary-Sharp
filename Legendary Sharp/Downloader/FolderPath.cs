@@ -15,4 +15,20 @@ internal static class FolderPath
         return string.Equals(full, root, StringComparison.OrdinalIgnoreCase)
                || full.StartsWith(root + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase);
     }
+
+    public static DriveInfo? Drive(string path)
+    {
+        var full = Normalize(path) + Path.DirectorySeparatorChar;
+        var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+        DriveInfo? best = null;
+
+        foreach (var drive in DriveInfo.GetDrives())
+        {
+            var name = Path.EndsInDirectorySeparator(drive.Name) ? drive.Name : drive.Name + Path.DirectorySeparatorChar;
+            if (!full.StartsWith(name, comparison)) continue;
+            if (best is null || drive.Name.Length > best.Name.Length) best = drive;
+        }
+
+        return best;
+    }
 }
