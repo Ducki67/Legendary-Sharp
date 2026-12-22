@@ -86,6 +86,8 @@ internal static class BackgroundMode
         {
             var session = Session.Create();
             paths = session.Paths;
+            session.IsBackground = true;
+            session.ApplySpeedLimit();
             session.WorkerCap = Math.Clamp(session.Settings.BackgroundWorkers, 1, 64);
 
             var exit = new TaskCompletionSource<Leave>(TaskCreationOptions.RunContinuationsAsynchronously);

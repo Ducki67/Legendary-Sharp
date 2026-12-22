@@ -46,14 +46,24 @@ internal static class CommandLine
         {
             using var session = Session.Create();
 
+            if (parsed.Value("limit") is { } limit)
+                session.Limiter.MiBPerSecond = Prompt.TrySpeed(limit, out var speed)
+                    ? speed
+                    : throw new CommandException("--limit needs 0, or a number of MiB/s from 0.25 to 10000.");
+
+            if (parsed.Value("at") is { } at && !StartTime.TryParse(at, DateTime.Now, out _))
+                throw new CommandException("--at needs a time like 01:00, 7pm or 2h.");
+
             return parsed.Command switch
             {
                 "list" => await ListAsync(session, parsed, cancellation).ConfigureAwait(false),
                 "info" => await InfoAsync(session, parsed, cancellation).ConfigureAwait(false),
+                "check" => await CheckBuildAsync(session, parsed, cancellation).ConfigureAwait(false),
                 "download" => await DownloadAsync(session, parsed, cancellation).ConfigureAwait(false),
                 "builds" => Builds(session, parsed),
                 "verify" => await VerifyAsync(session, parsed, cancellation).ConfigureAwait(false),
                 "repair" => await RepairAsync(session, parsed, cancellation).ConfigureAwait(false),
+                "switch" => await SwitchAsync(session, parsed, cancellation).ConfigureAwait(false),
                 "update" => await UpdateAsync(session, parsed, cancellation).ConfigureAwait(false),
                 _ => throw new CommandException($"Unknown command \"{parsed.Command}\".")
             };
@@ -100,11 +110,13 @@ internal static class CommandLine
         Output.Section("Commands");
         Output.Pair("list [text]", "builds that can be downloaded, filtered by text", 24);
         Output.Pair("info <build>", "sizes, presets and how much Epic still hosts", 24);
+        Output.Pair("check <build>", "ask Epic if every piece of it is still there", 24);
         Output.Pair("download <build>", "download a build and wait until it finishes", 24);
         Output.Pair("download \"UEFN <v>\"", "UEFN on its own, or into a build with --folder", 24);
         Output.Pair("builds", "builds you have installed", 24);
         Output.Pair("verify <folder>", "hash every file of an installed build", 24);
         Output.Pair("repair <folder>", "verify, then download anything broken", 24);
+        Output.Pair("switch <folder>", "turn it into the version after --to, downloads what changed", 24);
         Output.Pair("update", "install the newest release if there is one", 24);
         Output.Section("Options");
         Output.Pair("--json", "print the result as JSON, progress goes to stderr", 24);
@@ -114,13 +126,18 @@ internal static class CommandLine
         Output.Pair("--uefn", "list: UEFN releases instead of builds", 24);
         Output.Pair("--preset <key>", $"download: {string.Join(", ", TagPresets.All.Select(preset => preset.Key))}", 24);
         Output.Pair("--tags <a,b>", "download: exact install tags instead of a preset", 24);
+        Output.Pair("--to <build>", "switch: the version it should become", 24);
         Output.Pair("--folder <path>", "download: where to put it, defaults to your install root", 24);
+        Output.Pair("--limit <n>", "download, repair: at most this many MiB/s, 0 for no limit", 24);
+        Output.Pair("--at <time>", "download, repair: wait until then, like 01:00, 7pm or 2h", 24);
         Output.Pair("--skip-missing", "download, repair: take what Epic still hosts", 24);
         Output.Pair("--yes", "download: use a folder that holds another build", 24);
         Output.Section("Examples");
         Output.Line($"{c} list --confirmed");
         Output.Line($"{c} download 23.50-CL-24441668 --preset playable --folder D:\\Builds\\23.50");
+        Output.Line($"{c} check 22.40");
         Output.Line($"{c} download \"UEFN 27.10\"");
+        Output.Line($"{c} switch D:\\Builds\\23.40 --to 23.50-CL-24441668");
         Output.Line($"{c} verify D:\\Builds\\23.50 --json");
         Output.Section("Exit codes");
         Output.Line("0 done, 1 failed, 2 wrong usage, 3 finished with files missing or broken, 130 stopped with Ctrl+C");
@@ -307,6 +324,45 @@ internal static class CommandLine
         return Success;
     }
 
+    private static async Task<int> CheckBuildAsync(Session session, CommandArgs args, CancellationToken cancellation)
+    {
+        var resolved = await ResolveAsync(session, args, "check", cancellation).ConfigureAwait(false);
+        var live = ConsoleEx.IsInteractive && ConsoleEx.SupportsColor;
+        var result = await CheckWorkflow.RunAsync(session, resolved, !live, cancellation).ConfigureAwait(false);
+
+        if (args.Json)
+            WriteJson(writer =>
+            {
+                writer.WriteString("version", Label(resolved));
+                writer.WriteString("answer", result.Answer.ToString().ToLowerInvariant());
+                writer.WriteNumber("files", result.Manifest.Files.Count);
+                writer.WriteNumber("chunks", result.Chunks);
+                writer.WriteNumber("missingChunks", result.GoneChunks);
+                writer.WriteNumber("uncheckedChunks", result.Unreachable);
+
+                writer.WriteStartArray("presets");
+                foreach (var (preset, size, missing) in result.Answer == CheckAnswer.Offline ? [] : CheckWorkflow.Presets(result))
+                {
+                    writer.WriteStartObject();
+                    writer.WriteString("key", preset.Key);
+                    writer.WriteNumber("size", size);
+                    writer.WriteNumber("missingFiles", missing);
+                    writer.WriteEndObject();
+                }
+                writer.WriteEndArray();
+
+                WriteNames(writer, "missing", result.MissingFiles());
+            });
+        else CheckWorkflow.Show(result);
+
+        return result.Answer switch
+        {
+            CheckAnswer.Complete => Success,
+            CheckAnswer.Partial or CheckAnswer.Gone => Incomplete,
+            _ => Failure
+        };
+    }
+
     private static async Task<int> DownloadAsync(Session session, CommandArgs args, CancellationToken cancellation)
     {
         var resolved = await ResolveAsync(session, args, "download", cancellation).ConfigureAwait(false);
@@ -352,9 +408,9 @@ internal static class CommandLine
             return Success;
         }
 
-        if (!DownloadWorkflow.HasRoomOnDisk(folder, job.Plan, out var free))
+        if (!DownloadWorkflow.HasRoomOnDisk(folder, job.Plan, out var needed, out var free))
             throw new CommandException(
-                $"Not enough free space: {Format.Bytes(job.Plan.WriteSize)} needed, {Format.Bytes(free)} available.", Failure);
+                $"Not enough free space: {Format.Bytes(needed)} needed, {Format.Bytes(free)} available.", Failure);
 
         Output.Info($"Downloading {version} into {folder}");
         Output.Detail($"{Format.Bytes(job.Plan.DownloadSize)} to download, {Format.Files(job.Plan.Files.Count)} to write");
@@ -449,14 +505,49 @@ internal static class CommandLine
         return await RunJobAsync(session, job, args, cancellation).ConfigureAwait(false);
     }
 
-    private static async Task<ResolvedManifest> ResolveAsync(
+    private static async Task<int> SwitchAsync(Session session, CommandArgs args, CancellationToken cancellation)
+    {
+        var reference = args.Value("to") ??
+                        throw new CommandException($"Which version? For example: {AppInfo.Command} switch D:\\Builds\\23.40 --to 23.50-CL-24441668");
+
+        var build = await OpenAsync(session, args, "switch", cancellation).ConfigureAwait(false);
+        var target = await ResolveAsync(session, reference, cancellation).ConfigureAwait(false);
+        List<string>? tags;
+
+        if (build.Record.ManifestId == target.ManifestId)
+        {
+            Output.Success($"This build already is {build.Record.DisplayName}.");
+            if (args.Json) WriteJson(writer => writer.WriteString("status", "done"));
+            return Success;
+        }
+
+        if (args.Value("preset") is not null || args.Value("tags") is not null)
+            tags = PickTags(session, args, target.Manifest, Label(target));
+        else
+        {
+            var match = SwitchWorkflow.MatchTags(build.Manifest, build.Record.TagFilter, target.Manifest);
+            if (match is { Tags: null, IsCertain: false })
+                throw new CommandException("The parts of that version are split up differently. Add --preset or --tags.", Failure);
+            tags = match.Tags;
+        }
+
+        var job = await SwitchWorkflow.PrepareAsync(session, build, target, tags, args.Has("skip-missing"), true, cancellation)
+            .ConfigureAwait(false);
+
+        return job is null ? Failure : await RunJobAsync(session, job, args, cancellation).ConfigureAwait(false);
+    }
+
+    private static Task<ResolvedManifest> ResolveAsync(
         Session session,
         CommandArgs args,
         string command,
-        CancellationToken cancellation)
+        CancellationToken cancellation) =>
+        ResolveAsync(session, args.Argument ??
+                              throw new CommandException($"Which build? For example: {AppInfo.Command} {command} 23.50-CL-24441668"),
+            cancellation);
+
+    private static async Task<ResolvedManifest> ResolveAsync(Session session, string reference, CancellationToken cancellation)
     {
-        var reference = args.Argument ??
-                        throw new CommandException($"Which build? For example: {AppInfo.Command} {command} 23.50-CL-24441668");
 
         if (UefnCatalog.IsUefnReference(reference))
             return await ResolveUefnAsync(session, reference, cancellation).ConfigureAwait(false);
@@ -564,7 +655,11 @@ internal static class CommandLine
         var live = ConsoleEx.IsInteractive && ConsoleEx.SupportsColor && !args.Json;
         var last = DateTime.MinValue;
 
+        if (args.Value("at") is { } at && StartTime.TryParse(at, DateTime.Now, out var startAt))
+            job.StartAt = startAt.ToUniversalTime();
+
         session.Downloads.Enqueue(job);
+        SystemPower.KeepAwake(true);
 
         try
         {
@@ -608,6 +703,10 @@ internal static class CommandLine
             Output.Warn("Stopped. What is downloaded is kept, run the same command again to carry on.");
             return Cancelled;
         }
+        finally
+        {
+            SystemPower.KeepAwake(false);
+        }
     }
 
     private static void EndLive(bool live)
@@ -618,7 +717,12 @@ internal static class CommandLine
     private static string Describe(JobView view)
     {
         if (view.Blocker is { } blocker) return $"waiting for another window to finish {blocker.Build}";
+        if (view is { IsScheduled: true, StartAt: { } start })
+            return $"starts {StartTime.Describe(start)}, {StartTime.Left(start - DateTime.UtcNow)}";
         if (view.Progress is not { } progress) return "starting";
+
+        if (progress.IsChecking)
+            return $"{Format.Percent(view.Fraction),6}   {progress.Step}";
 
         if (progress.IsWriting)
             return $"{Format.Percent(view.Fraction),6}   writing files {Format.Count(progress.FilesDone)} of " +

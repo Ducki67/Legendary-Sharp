@@ -57,7 +57,8 @@ internal static class AvailabilityProbe
 
     private static List<ChunkInfo> Sample(DownloadPlan plan, int sampleSize)
     {
-        var total = plan.ChunkOrder.Count;
+        var chunks = plan.RemoteChunks;
+        var total = chunks.Count;
         if (total == 0) return [];
 
         var count = Math.Min(sampleSize, total);
@@ -67,7 +68,7 @@ internal static class AvailabilityProbe
         for (var i = 0; i < count; i++)
         {
             var index = Math.Min(total - 1, (int)(i * stride));
-            sample.Add(plan.Manifest.Chunk(plan.ChunkOrder[index]));
+            sample.Add(plan.Manifest.Chunk(chunks[index]));
         }
 
         return sample;

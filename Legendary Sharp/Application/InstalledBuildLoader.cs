@@ -17,6 +17,10 @@ internal static class InstalledBuildLoader
         if (!Directory.Exists(root))
             throw new DirectoryNotFoundException($"\"{root}\" does not exist.");
 
+        if (VersionSwitch.Load(root) is { Ready: true } && !session.Downloads.Claims(root) &&
+            DownloadQueue.Busy(session.Paths, root) is null)
+            VersionSwitch.Recover(root);
+
         var record = InstallRecord.TryLoad(root)
                      ?? throw new InvalidOperationException(
                          $"\"{root}\" was not installed by {AppInfo.Name}, there is no {InstallRecord.FolderName} folder.");

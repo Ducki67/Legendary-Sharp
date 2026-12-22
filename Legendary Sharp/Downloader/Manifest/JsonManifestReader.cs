@@ -41,11 +41,11 @@ internal static class JsonManifestReader
     private static ChunkInfo[] ReadChunks(JsonElement root)
     {
         var sizes = Require(root, "ChunkFilesizeList");
-        var hashes = Require(root, "ChunkHashList");
-        var shaHashes = Require(root, "ChunkShaList");
-        var groups = Require(root, "DataGroupList");
+        var hashes = Map(root, "ChunkHashList");
+        var shaHashes = Map(root, "ChunkShaList");
+        var groups = Map(root, "DataGroupList");
 
-        var chunks = new List<ChunkInfo>(sizes.GetRawText().Length / 64);
+        var chunks = new List<ChunkInfo>(hashes.Count);
 
         foreach (var entry in sizes.EnumerateObject())
         {
@@ -133,9 +133,16 @@ internal static class JsonManifestReader
             ? element
             : throw new InvalidDataException($"JSON manifest is missing \"{name}\".");
 
-    private static string Lookup(JsonElement map, string key) =>
-        map.TryGetProperty(key, out var element)
-            ? element.GetString() ?? string.Empty
+    private static Dictionary<string, string> Map(JsonElement root, string name)
+    {
+        var map = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var entry in Require(root, name).EnumerateObject()) map[entry.Name] = entry.Value.GetString() ?? string.Empty;
+        return map;
+    }
+
+    private static string Lookup(Dictionary<string, string> map, string key) =>
+        map.TryGetValue(key, out var value)
+            ? value
             : throw new InvalidDataException($"JSON manifest has no entry for chunk {key}.");
 
     private static string Text(JsonElement element, string name, string fallback) =>

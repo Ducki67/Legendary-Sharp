@@ -18,9 +18,13 @@ internal sealed class SavedJob
 
     [JsonPropertyName("addon")] public bool IsAddon { get; set; }
 
+    [JsonPropertyName("switch")] public bool IsSwitch { get; set; }
+
     [JsonPropertyName("skipMissing")] public bool SkipMissing { get; set; }
 
     [JsonPropertyName("paused")] public bool Paused { get; set; }
+
+    [JsonPropertyName("startAt")] public DateTime? StartAt { get; set; }
 
     [JsonIgnore] public bool Handover { get; set; }
 }
@@ -58,8 +62,10 @@ internal static class QueueStore
                 Root = job.Root,
                 Tags = job.Request.Tags is null ? null : [.. job.Request.Tags],
                 IsAddon = job.Request.IsAddon,
+                IsSwitch = job.Request.IsSwitch,
                 SkipMissing = job.Options.SkipMissing,
-                Paused = job.State == JobState.Paused && job.UserPaused
+                Paused = job.State == JobState.Paused && job.UserPaused,
+                StartAt = job.StartAt
             })
             .ToList();
 

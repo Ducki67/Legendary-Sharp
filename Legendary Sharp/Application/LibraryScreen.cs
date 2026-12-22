@@ -14,6 +14,7 @@ internal sealed class LibraryScreen(Session session)
         Resume,
         Uefn,
         Tags,
+        Switch,
         Uninstall,
         Reveal,
         Add,
@@ -34,6 +35,27 @@ internal sealed class LibraryScreen(Session session)
             (builds, unmanaged) = await Task.Run(() => BuildLibrary.ScanAll(roots), cancellation)
                 .ConfigureAwait(false);
         }
+
+        foreach (var build in builds.Where(build => VersionSwitch.Exists(build.Path)))
+        {
+            if (session.Downloads.Claims(build.Path) || DownloadQueue.Busy(session.Paths, build.Path) is not null) continue;
+
+            try
+            {
+                using (Spinner.Start($"Finishing the switch of {build.Record.DisplayName}"))
+                    await Task.Run(() => VersionSwitch.Recover(build.Path), CancellationToken.None).ConfigureAwait(false);
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidDataException)
+            {
+                Output.Blank();
+                Output.Warn($"The switch of {build.Record.DisplayName} is almost done but could not be finished.");
+                Output.Detail(error.Message);
+                ConsoleEx.PauseForKey("Press any key to go on.");
+                InteractiveShell.Header("My builds");
+            }
+        }
+
+        builds = [.. builds.Select(build => build with { Record = InstallRecord.TryLoad(build.Path) ?? build.Record })];
 
         if (builds.Count == 0 && unmanaged.Count == 0)
         {
@@ -113,6 +135,7 @@ internal sealed class LibraryScreen(Session session)
             new(BuildAction.Uefn, "Install UEFN",
                 chosen.Record.HasUefn ? "already installed, run again to restore files" : "add the Unreal Editor"),
             new(BuildAction.Tags, "Change install tags", "add or remove parts of the build"),
+            new(BuildAction.Switch, "Switch version", "turn it into another version, only what changed is downloaded"),
             new(BuildAction.Uninstall, "Uninstall", "delete only the files this app installed"),
             new(BuildAction.Reveal, "Show folder path", chosen.Path),
             new(BuildAction.Back, "Back", string.Empty)
@@ -122,7 +145,8 @@ internal sealed class LibraryScreen(Session session)
             actions.Insert(2, new(BuildAction.Resume, "Resume download", "continue an interrupted download"));
 
         if (chosen.Record.IsUefn)
-            actions.RemoveAll(choice => choice.Value is BuildAction.Uefn or BuildAction.Tags);
+            actions.RemoveAll(choice => choice.Value is BuildAction.Uefn or BuildAction.Tags or BuildAction.Switch);
+        else if (!chosen.Record.IsComplete) actions.RemoveAll(choice => choice.Value is BuildAction.Switch);
 
         InteractiveShell.Header("My builds  ›  " + chosen.Record.DisplayName);
 
@@ -144,7 +168,7 @@ internal sealed class LibraryScreen(Session session)
                 "Checking it now would hash files that are still being written. Try again once that finishes."):
                 break;
 
-            case BuildAction.Tags or BuildAction.Uninstall when IsBusy(chosen,
+            case BuildAction.Tags or BuildAction.Switch or BuildAction.Uninstall when IsBusy(chosen,
                 "Files are still being written here, so this build can't be changed right now.",
                 "Stop or finish the download in Downloads, then try again."):
                 break;
@@ -154,6 +178,15 @@ internal sealed class LibraryScreen(Session session)
                 opened ??= await TryOpenBuildAsync(chosen, cancellation).ConfigureAwait(false);
                 if (opened is not null && await ChangeTagsAsync(opened, cancellation).ConfigureAwait(false)) return;
                 break;
+            }
+
+            case BuildAction.Switch:
+            {
+                var job = await SwitchWorkflow.RunAsync(session, chosen.Path, cancellation).ConfigureAwait(false);
+                if (job is null) break;
+                session.Downloads.Enqueue(job);
+                await ShowQueuedAsync(job, cancellation).ConfigureAwait(false);
+                return;
             }
 
             case BuildAction.Uninstall:
@@ -256,7 +289,9 @@ internal sealed class LibraryScreen(Session session)
             return index == 0 ? "downloading in another window" : "queued in another window";
         }
 
-        return build.Status;
+        return VersionSwitch.Load(build.Path) is { } pending
+            ? $"{build.Status}, switch to {pending.ToVersion} not finished"
+            : build.Status;
     }
 
     private bool IsBusy(InstalledBuild build, string hint, string otherWindowHint)
@@ -276,33 +311,6 @@ internal sealed class LibraryScreen(Session session)
         Output.Warn($"Another window is working on this folder right now ({ticket.Action.ToLowerInvariant()} of {ticket.Build}).");
         Output.Hint(otherWindowHint);
         return true;
-    }
-
-    private async Task<BuildManifest?> LoadAddonAsync(OpenedBuild build, CancellationToken cancellation)
-    {
-        if (!build.Record.HasUefn) return null;
-
-        using var spinner = Spinner.Start("Reading the UEFN files");
-
-        try
-        {
-            var local = InstallRecord.UefnManifestPath(build.Root);
-
-            if (File.Exists(local))
-                return await ManifestLoader.LoadFileAsync(local, cancellation).ConfigureAwait(false);
-
-            if (build.Record.UefnManifestId.Length == 0) return null;
-
-            var resolved = await ManifestResolver
-                .ResolveAsync(build.Record.UefnManifestId, session.Http, session.Paths, null, cancellation)
-                .ConfigureAwait(false);
-
-            return resolved.Manifest;
-        }
-        catch (Exception error) when (error is not OperationCanceledException)
-        {
-            return null;
-        }
     }
 
     private async Task<bool> ChangeTagsAsync(OpenedBuild build, CancellationToken cancellation)
@@ -394,7 +402,7 @@ internal sealed class LibraryScreen(Session session)
 
         if (removed.Count > 0)
         {
-            addon = await LoadAddonAsync(build, cancellation).ConfigureAwait(false);
+            addon = await UefnWorkflow.LoadAddonAsync(session, build, cancellation).ConfigureAwait(false);
 
             if (build.Record.HasUefn && addon is null)
             {
@@ -603,7 +611,7 @@ internal sealed class LibraryScreen(Session session)
 
     private async Task UninstallAsync(OpenedBuild build, CancellationToken cancellation)
     {
-        var addon = await LoadAddonAsync(build, cancellation).ConfigureAwait(false);
+        var addon = await UefnWorkflow.LoadAddonAsync(session, build, cancellation).ConfigureAwait(false);
 
         if (build.Record.HasUefn && addon is null)
         {
@@ -675,6 +683,7 @@ internal sealed class LibraryScreen(Session session)
         BuildAction.Resume => new("►", Theme.Accent),
         BuildAction.Uefn => new("◆", Theme.Cyan),
         BuildAction.Tags => new("≡", Theme.BrandMiddle),
+        BuildAction.Switch => new("»", Theme.Accent),
         BuildAction.Uninstall => new("×", Theme.Danger),
         BuildAction.Reveal => new("→", Theme.Dim),
         BuildAction.Add => new("+", Theme.Success),

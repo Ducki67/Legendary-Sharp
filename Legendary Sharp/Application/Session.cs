@@ -14,6 +14,7 @@ internal sealed class Session : IDisposable
         Paths = paths;
         Settings = settings;
         Http = http;
+        ApplySpeedLimit();
         Downloads = new DownloadManager(this);
     }
 
@@ -25,17 +26,27 @@ internal sealed class Session : IDisposable
 
     public DownloadManager Downloads { get; }
 
+    public SpeedLimiter Limiter { get; } = new();
+
     public int? WorkerCap { get; set; }
 
+    public bool IsBackground { get; set; }
+
     public bool SendToBackground { get; set; }
+
+    public void ApplySpeedLimit() => Limiter.MiBPerSecond = IsBackground
+        ? Settings.BackgroundSpeedLimitMiB ?? Settings.SpeedLimitMiB
+        : Settings.SpeedLimitMiB;
 
     public static Session Create()
     {
         var paths = AppPaths.Create();
         var settings = AppSettings.Load(paths);
-        var http = new ChunkSource(settings.EffectiveMirrors, settings.Workers, TimeSpan.FromSeconds(30));
-        return new Session(paths, settings, http);
+        return Create(paths, settings);
     }
+
+    internal static Session Create(AppPaths paths, AppSettings settings) =>
+        new(paths, settings, new ChunkSource(settings.EffectiveMirrors, settings.Workers, TimeSpan.FromSeconds(30)));
 
     public async Task<ReleaseCatalog> CatalogAsync(bool refresh, CancellationToken cancellation)
     {
@@ -70,7 +81,8 @@ internal sealed class Session : IDisposable
             Mirrors = Settings.EffectiveMirrors,
             Workers = Math.Clamp(Math.Min(workers ?? Settings.Workers, WorkerCap ?? int.MaxValue), 1, 64),
             CacheBudgetBytes = Math.Max(64, cacheBudgetMiB ?? Settings.CacheBudgetMiB) * 1024L * 1024L,
-            SkipMissing = skipMissing
+            SkipMissing = skipMissing,
+            Limiter = Limiter
         };
 
     public void Dispose()

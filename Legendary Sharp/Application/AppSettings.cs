@@ -60,6 +60,10 @@ internal sealed class AppSettings
 
     [JsonPropertyName("backgroundWorkers")] public int BackgroundWorkers { get; set; } = 8;
 
+    [JsonPropertyName("speedLimitMiB")] public double SpeedLimitMiB { get; set; }
+
+    [JsonPropertyName("backgroundSpeedLimitMiB")] public double? BackgroundSpeedLimitMiB { get; set; }
+
     [JsonPropertyName("whenDone")] public string WhenDone { get; set; } = DoneNothing;
 
     [JsonPropertyName("diskGuardGiB")] public int DiskGuardGiB { get; set; } = 5;
@@ -82,6 +86,9 @@ internal sealed class AppSettings
 
     [JsonIgnore] public string EffectiveInstallRoot =>
         InstallRoot.Length > 0 ? InstallRoot : DefaultInstallRoot();
+
+    public static string DescribeSpeed(double limit) =>
+        limit > 0d ? Format.Rate(limit * 1024d * 1024d) : "no limit";
 
     public static string NameOf(PointerMode mode) => mode switch
     {
@@ -148,6 +155,8 @@ internal sealed class AppSettings
         NotifySound = defaults.NotifySound;
         NotifyClick = defaults.NotifyClick;
         BackgroundWorkers = defaults.BackgroundWorkers;
+        SpeedLimitMiB = defaults.SpeedLimitMiB;
+        BackgroundSpeedLimitMiB = defaults.BackgroundSpeedLimitMiB;
         WhenDone = defaults.WhenDone;
         DiskGuardGiB = defaults.DiskGuardGiB;
         StartAnimation = defaults.StartAnimation;

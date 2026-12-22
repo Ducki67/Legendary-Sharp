@@ -84,6 +84,8 @@ internal sealed class BuildManifest
 
     public string DisplayName => IsUefn ? $"UEFN {ShortVersion}" : ShortVersion;
 
+    public ChunkInfo? Find(ChunkGuid guid) => _chunkLookup.GetValueOrDefault(guid);
+
     public ChunkInfo Chunk(ChunkGuid guid) =>
         _chunkLookup.TryGetValue(guid, out var chunk)
             ? chunk

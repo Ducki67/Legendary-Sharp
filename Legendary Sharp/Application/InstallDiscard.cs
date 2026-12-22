@@ -23,6 +23,7 @@ internal static class InstallDiscard
 
     public static bool IsAllowed(DownloadRequest request, string root)
     {
+        if (request.IsSwitch) return true;
         if (request.RepairFiles is not null || request.IsAddon) return false;
 
         var record = InstallRecord.TryLoad(root);
@@ -33,6 +34,8 @@ internal static class InstallDiscard
 
     public static DiscardOutcome Run(DownloadRequest request, string root)
     {
+        if (request.IsSwitch) return VersionSwitch.Discard(root);
+
         var state = InstallRecord.StateDirectory(root);
         if (!Directory.Exists(root) || !Directory.Exists(state)) return new DiscardOutcome(0, 0);
 

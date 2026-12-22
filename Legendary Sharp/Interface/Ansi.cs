@@ -12,6 +12,10 @@ internal static class Ansi
     public const string HideCursor = "\u001b[?25l";
     public const string ShowCursor = "\u001b[?25h";
     public const string EraseToLineEnd = "\u001b[K";
+    public const string HoldScreen = "\u001b[?2026h";
+    public const string ShowScreen = "\u001b[?2026l";
+    public const string WrapOff = "\u001b[?7l";
+    public const string WrapOn = "\u001b[?7h";
     public const string Home = "\u001b[H";
     public const string ClearScreen = "\u001b[2J\u001b[H";
     public const string ClearBelow = "\u001b[0J";
@@ -22,6 +26,8 @@ internal static class Ansi
     public static string Foreground(Color color) => $"\u001b[38;2;{color.R};{color.G};{color.B}m";
 
     public static string Background(Color color) => $"\u001b[48;2;{color.R};{color.G};{color.B}m";
+
+    public static string Resize(int columns, int rows) => $"{Escape}8;{rows};{columns}t";
 
     public static string Up(int lines) => lines <= 0 ? string.Empty : $"\u001b[{lines}A";
 

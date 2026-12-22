@@ -6,18 +6,20 @@ namespace Legendary_Sharp.Application;
 internal sealed class DownloadsScreen(Session session)
 {
     private static readonly TimeSpan Refresh = TimeSpan.FromMilliseconds(250);
-    private static readonly TimeSpan InputPoll = TimeSpan.FromMilliseconds(40);
 
     private enum JobAction
     {
         Pause,
         Resume,
         CarryOn,
+        StartLater,
+        StartNow,
         Retry,
         Up,
         Down,
         Result,
         Uefn,
+        Report,
         Open,
         Cancel,
         Discard,
@@ -39,6 +41,7 @@ internal sealed class DownloadsScreen(Session session)
     private int _rows = 12;
     private string _last = string.Empty;
     private bool _background;
+    private Outcome _ask;
 
     public async Task ShowQueuedAsync(DownloadJob? job, CancellationToken cancellation)
     {
@@ -73,7 +76,19 @@ internal sealed class DownloadsScreen(Session session)
                 return;
             }
 
+            if (_ask == Outcome.Limit)
+            {
+                AskLimit();
+                continue;
+            }
+
             if (chosen is null) return;
+
+            if (_ask == Outcome.Later)
+            {
+                AskStart(chosen);
+                continue;
+            }
 
             await ActAsync(chosen, cancellation).ConfigureAwait(false);
         }
@@ -81,6 +96,7 @@ internal sealed class DownloadsScreen(Session session)
 
     private JobView? Watch(CancellationToken cancellation)
     {
+        _ask = Outcome.Stay;
         using var selection = ConsoleInput.SuspendSelection();
         ConsoleEx.HideCursor();
 
@@ -99,7 +115,7 @@ internal sealed class DownloadsScreen(Session session)
                 {
                     if (!ConsoleEx.TryReadInput(out var input))
                     {
-                        Thread.Sleep(InputPoll);
+                        ConsoleEx.Rest();
                         continue;
                     }
 
@@ -110,7 +126,9 @@ internal sealed class DownloadsScreen(Session session)
                         _background = true;
                         return Erase(null);
                     }
-                    if (outcome == Outcome.Open) return Erase(jobs.FirstOrDefault(job => job.Id == _selected));
+                    if (outcome is Outcome.Limit or Outcome.Later) _ask = outcome;
+                    if (outcome == Outcome.Limit) return Erase(null);
+                    if (outcome is Outcome.Open or Outcome.Later) return Erase(jobs.FirstOrDefault(job => job.Id == _selected));
                     break;
                 }
             }
@@ -128,7 +146,9 @@ internal sealed class DownloadsScreen(Session session)
         Stay,
         Open,
         Leave,
-        Background
+        Background,
+        Limit,
+        Later
     }
 
     private Outcome Handle(InputEvent input, IReadOnlyList<JobView> jobs)
@@ -182,6 +202,10 @@ internal sealed class DownloadsScreen(Session session)
             case ConsoleKey.C:
                 session.Downloads.ClearFinished();
                 return Outcome.Stay;
+            case ConsoleKey.L:
+                return Outcome.Limit;
+            case ConsoleKey.S when index >= 0 && CanStartLater(jobs[index]):
+                return Outcome.Later;
             case ConsoleKey.B when input.Key.Modifiers.HasFlag(ConsoleModifiers.Control) && Tray.Supported &&
                                    jobs.Any(job => !job.IsFinished):
                 return Outcome.Background;
@@ -194,6 +218,38 @@ internal sealed class DownloadsScreen(Session session)
     {
         if (jobs.Count == 0) return;
         _selected = jobs[Math.Clamp(index, 0, jobs.Count - 1)].Id;
+    }
+
+    private static bool CanStartLater(JobView job) => job.State is not (JobState.Done or JobState.NeedsAttention) &&
+        !(job.IsSwitch && job.State == JobState.Cancelled);
+
+    private void AskLimit()
+    {
+        Output.Blank();
+        if (Prompt.Speed("Speed limit", session.Settings.SpeedLimitMiB) is not { } limit) return;
+
+        session.Settings.SpeedLimitMiB = limit;
+        session.Settings.Save(session.Paths);
+        session.ApplySpeedLimit();
+    }
+
+    private void AskStart(JobView job)
+    {
+        Output.Blank();
+        if (DownloadWorkflow.AskStart() is not { } start) return;
+
+        var active = session.Downloads.Snapshot().Where(other => other.IsActive).Select(other => other.Id).ToList();
+        List<Guid> ids = [job.Id];
+
+        if (active.Any(id => id != job.Id))
+        {
+            var all = active.Union(ids).ToList();
+            var answer = Prompt.Pick("Start which downloads then?", ["Only this one", $"All {all.Count}"]);
+            if (answer is null) return;
+            if (answer == 1) ids = all;
+        }
+
+        session.Downloads.Schedule(ids, start);
     }
 
     private void Toggle(JobView job)
@@ -222,10 +278,10 @@ internal sealed class DownloadsScreen(Session session)
 
     private void Render(IReadOnlyList<JobView> jobs)
     {
-        _room = ConsoleEx.RowsBelowCursor() + _rendered;
+        _room = ConsoleEx.RoomFor(_rendered);
         var lines = Frame(jobs);
         var signature = string.Join('\n', lines);
-        if (_rendered > 0 && signature == _last) return;
+        if (_rendered > 0 && signature == _last && !ConsoleEx.FrameLost) return;
 
         _last = signature;
         _rendered = ConsoleEx.Repaint(_rendered, lines);
@@ -267,19 +323,32 @@ internal sealed class DownloadsScreen(Session session)
             lines.Add(Output.Indent + Theme.Paint($"   {_offset + 1} to {_offset + rows} of {jobs.Count}", Theme.Muted));
 
         lines.Add(string.Empty);
-        lines.Add(Output.Indent + Output.KeyHint(
-            $"{Hints.Move}   ⏎ actions   space pause   c clear done{(Tray.Supported ? "   ctrl+b background" : string.Empty)}   esc back",
-            ConsoleEx.Width - Output.Indent.Length - 1));
+        var room = ConsoleEx.Width - Output.Indent.Length - 1;
+        lines.Add(Output.Indent + Output.KeyHint(Keys(room), room));
         return lines;
+    }
+
+    private static string Keys(int width)
+    {
+        var keys = new List<string> { Hints.Move, "⏎ actions", "space pause", "s start later", "l limit", "c clear done" };
+        if (Tray.Supported) keys.Add("ctrl+b background");
+        keys.Add("esc back");
+
+        foreach (var optional in new[] { "c clear done", "s start later", "l limit" })
+        {
+            if (string.Join("   ", keys).Length <= width) break;
+            keys.Remove(optional);
+        }
+
+        return string.Join("   ", keys);
     }
 
     private static string Title(IReadOnlyList<JobView> jobs)
     {
-
         var queued = jobs.Count(job => job.State is JobState.Queued or JobState.Waiting);
         var paused = jobs.Count(job => job.State == JobState.Paused);
         var waiting = jobs.Where(job => job.State is JobState.Queued or JobState.Waiting or JobState.Running)
-            .Sum(job => Math.Max(0, job.DownloadSize - (job.Progress?.DownloadedBytes ?? 0)));
+            .Sum(job => job.Remaining);
 
         var parts = new List<string>();
         if (queued > 0) parts.Add($"{queued} queued");
@@ -296,7 +365,7 @@ internal sealed class DownloadsScreen(Session session)
 
         foreach (var job in jobs)
         {
-            if (job is not { State: JobState.Running, Progress: { IsWriting: false } progress }) continue;
+            if (job is not { State: JobState.Running, Progress: { IsWriting: false, IsChecking: false } progress }) continue;
 
             if (!_speeds.TryGetValue(job.Id, out var samples)) _speeds[job.Id] = samples = [];
             samples.Add(progress.BytesPerSecond);
@@ -322,8 +391,18 @@ internal sealed class DownloadsScreen(Session session)
                 .Add("  " + percent, Theme.Text, bold: true)
                 .Add(left, Theme.Muted));
             card.Line(string.Empty, Theme.Text);
+            if (p.IsChecking)
+            {
+                card.Line(Field("Checked", $"{Format.Bytes(p.DownloadedBytes)} of {Format.Bytes(p.TotalDownloadBytes)}", Theme.Text));
+                card.Line(Field("Files", $"{Format.Count(p.FilesDone)} of {Format.Count(p.FilesTotal)}", Theme.Text));
+                card.Line(Field("Status", "checking every new file before it replaces the old one", Theme.Muted));
+                card.Line(Field("Folder", job.Root, Theme.Dim));
+                return card.Box(width);
+            }
+
             card.Line(Field("Downloaded", $"{Format.Bytes(p.DownloadedBytes)} of {Format.Bytes(p.TotalDownloadBytes)}" +
-                                          $"   at {Format.Rate(p.BytesPerSecond)}", Theme.Text));
+                                          $"   at {Format.Rate(p.BytesPerSecond)}" +
+                                          (p.SpeedLimit > 0d ? $", limited to {Format.Rate(p.SpeedLimit)}" : string.Empty), Theme.Text));
 
             if (speeds is { Count: > 1 })
             {
@@ -339,6 +418,8 @@ internal sealed class DownloadsScreen(Session session)
                                      $"   disk {Format.Rate(p.WriteBytesPerSecond)}", Theme.Text));
             if (p.IsWriting)
                 card.Line(Field("Status", "everything is downloaded, writing the last files to disk", Theme.Muted));
+            if (job.IsSwitch)
+                card.Line(Field("Status", "your current build keeps working until this is done", Theme.Muted));
             card.Line(Field("Workers", $"{p.ActiveWorkers} busy, {p.WorkerLimit} allowed{easing}",
                 p.Easing.Length > 0 ? Theme.Warning : Theme.Text));
             if (offline)
@@ -349,6 +430,16 @@ internal sealed class DownloadsScreen(Session session)
             var progress = blocker.StartedUtc is null ? "getting ready" : Format.Percent(blocker.Fraction);
             card.Line(Field("Status", $"waiting for another window, it is downloading {blocker.Build} ({progress})",
                 Theme.Muted));
+        }
+        else if (job is { IsScheduled: true, StartAt: { } start })
+        {
+            card.Line(Field("Starts", $"{StartTime.Describe(start)}, {StartTime.Left(start - DateTime.UtcNow)}", Theme.Cyan));
+            card.Line(Field("Size", job.IsChecking
+                ? "everything is downloaded, only the check is left"
+                : $"{Format.Bytes(job.Remaining)} to download", Theme.Text));
+            card.Line(Field("", Tray.Supported
+                ? "The PC stays awake until then. Leave the app open or send it to the background."
+                : "Leave the app open until then.", Theme.Muted));
         }
         else
         {
@@ -393,6 +484,7 @@ internal sealed class DownloadsScreen(Session session)
     private static Color Colour(JobView job) => job.State switch
     {
         JobState.Running => Theme.Cyan,
+        JobState.Queued when job.IsScheduled => Theme.Cyan,
         JobState.NeedsAttention or JobState.Paused => Theme.Warning,
         JobState.Done when job.IsComplete => Theme.Success,
         JobState.Done => Theme.Warning,
@@ -404,8 +496,11 @@ internal sealed class DownloadsScreen(Session session)
     {
         JobState.Running => $"{job.Progress?.Activity ?? "downloading"}  {Format.Percent(job.Fraction)}",
         JobState.Waiting => "waiting for another window",
-        JobState.Queued => $"queued  {Format.Bytes(job.DownloadSize)}",
-        JobState.Paused => job.Progress is null ? "paused" : $"paused at {Format.Percent(job.Fraction)}",
+        JobState.Queued when job is { IsScheduled: true, StartAt: { } start } => $"starts {StartTime.Describe(start)}",
+        JobState.Queued when job.IsChecking => "queued, only the check is left",
+        JobState.Queued => $"queued  {Format.Bytes(job.Remaining)}",
+        JobState.Paused when job.IsChecking => "paused while checking the new files",
+        JobState.Paused => job.Fraction <= 0d ? "paused" : $"paused at {Format.Percent(job.Fraction)}",
         JobState.NeedsAttention => "needs you, part of it is missing",
         JobState.Done when job.Result is { Failures.Count: > 0 } result =>
             $"done, {Format.Files(result.Failures.Count)} missing",
@@ -428,6 +523,12 @@ internal sealed class DownloadsScreen(Session session)
             case JobAction.Resume or JobAction.Retry:
                 session.Downloads.Resume(job.Id);
                 break;
+            case JobAction.StartLater:
+                AskStart(job);
+                break;
+            case JobAction.StartNow:
+                session.Downloads.Schedule([job.Id], null);
+                break;
             case JobAction.CarryOn:
                 session.Downloads.CarryOn(job.Id);
                 break;
@@ -447,11 +548,18 @@ internal sealed class DownloadsScreen(Session session)
                 break;
             case JobAction.Discard:
                 Output.Blank();
-                if (Prompt.Ask($"Stop {job.Title} and delete the files it created? Files that were already in the folder are kept.", false) != true)
+                if (Prompt.Ask(job.IsSwitch
+                        ? "Cancel the switch? Your build stays as it is, only what was downloaded for the new version is deleted."
+                        : $"Stop {job.Title} and delete the files it created? Files that were already in the folder are kept.", false) != true)
                     break;
 
                 using (Spinner.Start(DownloadManager.DeletingMessage))
                     await session.Downloads.CancelAsync(job.Id, true).ConfigureAwait(false);
+                break;
+            case JobAction.Report:
+                ErrorReport.Copy(ErrorReport.Compose(session.Settings, $"{job.Action} {job.Title}",
+                    job.Error.Length > 0 ? job.Error : job.Message, job.Finished?.ToLocalTime()), session.Paths);
+                ConsoleEx.PauseForKey("Press any key to go back.");
                 break;
             case JobAction.Open:
                 OpenFolder(job.Root);
@@ -477,6 +585,8 @@ internal sealed class DownloadsScreen(Session session)
                 actions.Add(new(JobAction.Pause, "Pause", "stop for now, it keeps its place and carries on later"));
                 break;
             case JobState.Queued:
+                if (job.IsScheduled)
+                    actions.Add(new(JobAction.StartNow, "Start now", "do not wait, download it as soon as it is its turn"));
                 actions.Add(new(JobAction.Up, "Move up", "download it sooner"));
                 actions.Add(new(JobAction.Down, "Move down", "download it later"));
                 actions.Add(new(JobAction.Pause, "Pause", "skip it until you resume it"));
@@ -487,13 +597,15 @@ internal sealed class DownloadsScreen(Session session)
                 actions.Add(new(JobAction.Down, "Move down", "resume it later"));
                 break;
             case JobState.NeedsAttention:
-                actions.Add(new(JobAction.CarryOn, "Carry on without the missing files",
-                    "download everything Epic still hosts and list the rest"));
+                actions.Add(new(JobAction.CarryOn, "Carry on without the missing files", job.IsSwitch
+                    ? "replaces your build with one that is missing files"
+                    : "download everything Epic still hosts and list the rest"));
                 break;
             case JobState.Failed:
                 actions.Add(new(JobAction.Retry, "Try again", "carries on from where it stopped"));
+                actions.Add(new(JobAction.Report, "Copy an error report", "to paste into Discord or a GitHub issue"));
                 break;
-            case JobState.Cancelled:
+            case JobState.Cancelled when !job.IsSwitch:
                 actions.Add(new(JobAction.Retry, "Start again", "carries on from what is already in the folder"));
                 break;
             case JobState.Done:
@@ -502,10 +614,16 @@ internal sealed class DownloadsScreen(Session session)
                 break;
         }
 
+        if (CanStartLater(job))
+            actions.Add(new(JobAction.StartLater, job.IsScheduled ? "Change the start time" : "Start later",
+                "at a time you pick, like 01:00"));
+
         actions.Add(new(JobAction.Open, "Open the folder", job.Root));
 
         if (job.State is JobState.Done or JobState.Failed or JobState.Cancelled)
             actions.Add(new(JobAction.Remove, "Remove from the list", "the files stay where they are"));
+        else if (job.IsSwitch)
+            actions.Add(new(JobAction.Discard, "Cancel the switch", "your build stays as it is, the new files are deleted"));
         else
         {
             actions.Add(new(JobAction.Cancel, "Cancel", "stop and take it off the list, the files stay"));

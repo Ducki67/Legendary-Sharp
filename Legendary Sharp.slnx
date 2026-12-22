@@ -1,3 +1,4 @@
 <Solution>
   <Project Path="Legendary Sharp/Legendary Sharp.csproj" />
+  <Project Path="Legendary Sharp.Tests/Legendary Sharp.Tests.csproj" />
 </Solution>

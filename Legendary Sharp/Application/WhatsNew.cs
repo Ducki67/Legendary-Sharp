@@ -6,14 +6,14 @@ internal static class WhatsNew
 {
     private static readonly string[] Notes =
     [
-        "Downloads can keep going in the background, press ctrl+b",
-        "Notifications when a build is ready, at the percent you pick or on problems",
-        "A tray icon next to the clock shows what is downloading",
-        "Sleep or shut down the PC when everything is done",
-        "Pauses when the drive is almost full, waits out internet drops",
-        "A completely new look, with your builds, downloads and disk at a glance",
-        "Settings sorted into groups, with an explanation for every option",
-        "Every chapter has its own colour in the season and build lists"
+        "Switch a build to another version, only what changed is downloaded",
+        "Speed limit, press l in Downloads. The background can have its own",
+        "Start a download later, at a time you pick",
+        "Check this build asks Epic about every single piece of it",
+        "Copy an error report when something goes wrong",
+        "Resizing the window is smooth and the screen stays clean",
+        "A real countdown before the PC sleeps or shuts down, with a way out",
+        "Old builds (13.40 and older) open in a second instead of a minute"
     ];
 
     public static void ShowOnce(Session session)
@@ -34,8 +34,7 @@ internal static class WhatsNew
             card.Line(new StyledLine().Add("• ", Theme.Accent, bold: true).Add(note, Theme.Text));
 
         card.Line(string.Empty, Theme.Text)
-            .Line(new StyledLine()
-                .Add("Background and notifications are off until you turn them on in Settings.", Theme.Muted));
+            .Line(new StyledLine().Add("Switch version is in My builds, pick a build to see it.", Theme.Muted));
 
         ConsoleEx.WriteBlock(card.Box(Math.Min(ConsoleEx.Width - Output.Indent.Length - 1, 86)));
         Output.Blank();

@@ -2,7 +2,7 @@ namespace Legendary_Sharp.Downloader;
 
 internal static class AtomicFile
 {
-    private const int MoveAttempts = 5;
+    private const int MoveAttempts = 10;
 
     public static void WriteAllText(string path, string contents) =>
         Write(path, temp => File.WriteAllText(temp, contents));

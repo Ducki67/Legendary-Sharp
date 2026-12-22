@@ -13,7 +13,7 @@
     <IsAotCompatible>true</IsAotCompatible>
     <ServerGarbageCollection>true</ServerGarbageCollection>
     <ConcurrentGarbageCollection>true</ConcurrentGarbageCollection>
-    <Version>1.0.7</Version>
+    <Version>1.0.8</Version>
     <Product>Legendary Sharp</Product>
     <ApplicationIcon>..\assets\LegendarySharp.ico</ApplicationIcon>
     <TreatWarningsAsErrors>false</TreatWarningsAsErrors>
@@ -28,6 +28,10 @@
     <NativeFileName Condition="'$(IsWindowsHost)' != 'true'">$(AssemblyName)</NativeFileName>
     <ReleaseFolder>$([System.IO.Path]::GetFullPath($(MSBuildProjectDirectory)/../publish))</ReleaseFolder>
   </PropertyGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="LegendarySharp.Tests" />
+  </ItemGroup>
 
   <Target Name="PublishNative" AfterTargets="Build"
           Condition="'$(Configuration)' == 'Release'

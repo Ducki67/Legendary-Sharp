@@ -119,58 +119,6 @@ internal static class BuildView
         Output.Blank();
     }
 
-    public static async Task ShowAvailabilityAsync(
-        Session session,
-        ResolvedManifest resolved,
-        CancellationToken cancellation)
-    {
-        var plan = DownloadPlanner.Create(resolved.Manifest, null);
-        const int sample = 64;
-
-        Output.Banner("Availability", resolved.Manifest.ShortVersion);
-
-        new Panel()
-            .Row("Chunks in the build", Format.Count(plan.ChunkCount), Theme.Cyan)
-            .Row("Download size", Format.Bytes(plan.DownloadSize))
-            .Render();
-
-        Output.Blank();
-
-        AvailabilityReport report;
-        using (Spinner.Start($"Probing {sample} chunks across every mirror"))
-        {
-            report = await AvailabilityProbe
-                .RunAsync(plan, session.Http, sample, cancellation)
-                .ConfigureAwait(false);
-        }
-
-        if (report.IsOffline)
-        {
-            Output.Error("Could not reach any of Epic's CDN mirrors.");
-            Output.Hint("Check your connection, a VPN or firewall can also block them.");
-            Output.Blank();
-            return;
-        }
-
-        var panel = new Panel()
-            .Row("Sampled", Format.Count(report.Sampled))
-            .Row("Still hosted", $"{Format.Count(report.Available)}  ({Format.Percent(report.Fraction)})",
-                report.IsComplete ? Theme.Success : Theme.Warning);
-
-        if (report.Unreachable > 0)
-            panel.Row("Not checked", $"{Format.Count(report.Unreachable)}  (no mirror answered)", Theme.Muted);
-
-        panel.Render();
-
-        Output.Blank();
-
-        if (report.IsComplete) Output.Success("This build looks fully downloadable.");
-        else if (report.IsHopeless) Output.Error("Nothing in the sample is hosted, this build is gone from the CDN.");
-        else Output.Warn("Epic has pruned part of this build, expect missing files.");
-
-        Output.Blank();
-    }
-
     private static string DescribeKind(TagKind kind) => kind switch
     {
         TagKind.Untagged => "required",

@@ -16,5 +16,9 @@ internal sealed record DownloadOptions
 
     public bool SkipMissing { get; init; }
 
+    public SpeedLimiter? Limiter { get; init; }
+
+    public LocalChunks? Local { get; init; }
+
     public static int DefaultWorkers() => Math.Clamp(Environment.ProcessorCount * 2, 4, 24);
 }

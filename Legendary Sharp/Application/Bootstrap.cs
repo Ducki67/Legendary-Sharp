@@ -54,6 +54,7 @@ internal static class Bootstrap
         {
             using var session = Session.Create();
             using var companion = new Companion(session, false, Tray.FocusConsole, CloseFromTray);
+            ConsoleEx.Overlay = () => companion.Pending;
             ConsoleEx.ApplyPointer(session.Settings.Pointer);
             Updater.CleanUp(session.Paths);
 

@@ -31,12 +31,12 @@ internal sealed class DownloadEngine(DownloadOptions options)
         Throttle? throttle = null)
     {
         var started = DateTime.UtcNow;
-        _throttle = throttle ?? new Throttle(options.Workers);
+        _throttle = throttle ?? new Throttle(options.Workers, () => options.Limiter?.WorkerCap ?? int.MaxValue);
         var slots = ResolveSlots(plan, options);
 
         using var abort = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
         using var cache = new ChunkCache(plan.References, slots);
-        using var source = new ChunkSource(options.Mirrors, options.Workers, options.StallTimeout, options.Attempts);
+        using var source = new ChunkSource(options.Mirrors, options.Workers, options.StallTimeout, options.Attempts, options.Limiter);
 
         var channel = Channel.CreateBounded<ChunkInfo>(new BoundedChannelOptions(options.Workers)
         {
@@ -146,7 +146,10 @@ internal sealed class DownloadEngine(DownloadOptions options)
 
             try
             {
-                var data = await source.FetchAsync(chunk, manifest, cancellation).ConfigureAwait(false);
+                var data = (options.Local is { } local
+                               ? await local.ReadAsync(chunk, cancellation).ConfigureAwait(false)
+                               : null)
+                           ?? await source.FetchAsync(chunk, manifest, cancellation).ConfigureAwait(false);
                 cache.Publish(chunk.Guid, data);
                 Interlocked.Increment(ref _chunksDone);
             }
@@ -409,7 +412,7 @@ internal sealed class DownloadEngine(DownloadOptions options)
     private DownloadProgress Snapshot(DownloadPlan plan, ChunkSource source, ChunkCache cache, TimeSpan elapsed)
     {
         var now = DateTime.UtcNow;
-        var downloaded = source.Transferred;
+        var downloaded = options.Local is null ? source.Transferred : Math.Min(source.Transferred, plan.DownloadSize);
         var written = Interlocked.Read(ref _writtenBytes);
 
         _networkRate.Record(downloaded, now);
@@ -420,12 +423,12 @@ internal sealed class DownloadEngine(DownloadOptions options)
         var networkEta = rate > 1024d && remaining > 0 ? remaining / rate : 0d;
 
         var progress = new DownloadProgress(
-            downloaded,
-            plan.DownloadSize,
-            written,
-            plan.WriteSize,
-            Volatile.Read(ref _filesDone),
-            plan.Files.Count,
+            plan.EarlierDownload + downloaded,
+            plan.TotalDownload,
+            plan.EarlierWritten + written,
+            plan.TotalWrite,
+            plan.AlreadyComplete + Volatile.Read(ref _filesDone),
+            plan.TotalFiles,
             Volatile.Read(ref _chunksDone),
             plan.ChunkCount,
             Volatile.Read(ref _activeWorkers),
@@ -435,8 +438,9 @@ internal sealed class DownloadEngine(DownloadOptions options)
             elapsed,
             TimeSpan.Zero,
             Volatile.Read(ref _currentFile),
-            _throttle.Limit,
-            _throttle.Reason);
+            _throttle.Allowed,
+            _throttle.Reason,
+            (options.Limiter?.MiBPerSecond ?? 0d) * 1024d * 1024d);
 
         _workRate.Record(progress.WorkDone, now);
         var work = _workRate.PerSecond;

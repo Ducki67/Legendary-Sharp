@@ -14,7 +14,8 @@ internal enum PointerAction
     None,
     ScrollUp,
     ScrollDown,
-    Click
+    Click,
+    Resize
 }
 
 internal readonly record struct InputEvent(ConsoleKeyInfo Key, PointerAction Pointer, int Row, int Steps = 1)
@@ -27,12 +28,14 @@ internal static partial class ConsoleInput
     private const int StdInputHandle = -10;
 
     private const uint EnableProcessedInput = 0x0001;
+    private const uint EnableWindowInput = 0x0008;
     private const uint EnableMouseInput = 0x0010;
     private const uint EnableQuickEdit = 0x0040;
     private const uint EnableExtendedFlags = 0x0080;
 
     private const ushort KeyEventType = 0x0001;
     private const ushort MouseEventType = 0x0002;
+    private const ushort SizeEventType = 0x0004;
 
     private const uint MouseWheeled = 0x0004;
     private const uint LeftButton = 0x0001;
@@ -43,6 +46,7 @@ internal static partial class ConsoleInput
     private static bool _enabled;
     private static int _wheel;
     private static PointerMode _mode = PointerMode.Full;
+    private static bool _resized;
 
     public static bool ScrollAvailable => _enabled && _mode != PointerMode.Off;
 
@@ -63,7 +67,7 @@ internal static partial class ConsoleInput
         if (_handle == nint.Zero || _handle == -1) return;
         if (!GetConsoleMode(_handle, out _originalMode)) return;
 
-        var mode = (_originalMode | EnableExtendedFlags | EnableMouseInput | EnableProcessedInput) & ~EnableQuickEdit;
+        var mode = (_originalMode | EnableExtendedFlags | EnableWindowInput | EnableMouseInput | EnableProcessedInput) & ~EnableQuickEdit;
         _enabled = SetConsoleMode(_handle, mode);
     }
 
@@ -85,6 +89,19 @@ internal static partial class ConsoleInput
 
             if (Translate(record, out var input)) return input;
         }
+    }
+
+    public static void Wait(TimeSpan longest)
+    {
+        if (_enabled) WaitForSingleObject(_handle, (uint)longest.TotalMilliseconds);
+        else Thread.Sleep(longest);
+    }
+
+    public static bool TakeResized()
+    {
+        var resized = _resized;
+        _resized = false;
+        return resized;
     }
 
     public static IDisposable SuspendSelection()
@@ -115,6 +132,7 @@ internal static partial class ConsoleInput
         {
             if (!ReadConsoleInput(_handle, out var record, 1, out var read) || read == 0) return false;
             if (Translate(record, out input)) return true;
+            if (_resized) return false;
         }
 
         return false;
@@ -175,6 +193,10 @@ internal static partial class ConsoleInput
                                      (record.Mouse.ButtonState & LeftButton) != 0:
                 input = new InputEvent(default, PointerAction.Click, record.Mouse.Position.Y);
                 return true;
+
+            case SizeEventType:
+                _resized = true;
+                return false;
 
             default:
                 return false;
@@ -242,6 +264,9 @@ internal static partial class ConsoleInput
         [FieldOffset(4)] public KeyEventRecord Key;
         [FieldOffset(4)] public MouseEventRecord Mouse;
     }
+
+    [LibraryImport("kernel32.dll", SetLastError = true)]
+    private static partial uint WaitForSingleObject(nint handle, uint milliseconds);
 
     [LibraryImport("kernel32.dll", SetLastError = true)]
     private static partial nint GetStdHandle(int handle);

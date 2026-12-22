@@ -8,7 +8,8 @@ internal sealed class Companion : IDisposable
     private const string GameProcess = "FortniteClient-Win64-Shipping";
 
     private static readonly TimeSpan Tick = TimeSpan.FromSeconds(1);
-    private static readonly TimeSpan Countdown = TimeSpan.FromSeconds(60);
+    private static readonly TimeSpan PowerDelay = TimeSpan.FromSeconds(60);
+    private static readonly TimeSpan CloseDelay = TimeSpan.FromSeconds(10);
     private const long LingerMilliseconds = 20000;
 
     private static long _notifiedAt = -LingerMilliseconds;
@@ -22,14 +23,11 @@ internal sealed class Companion : IDisposable
     private readonly CancellationTokenSource _stop = new();
     private readonly Dictionary<Guid, Seen> _seen = [];
     private readonly List<Note> _held = [];
+    private readonly QueueDrain _drain = new();
     private readonly Task _loop;
 
     private string? _clickFolder;
-    private CancellationTokenSource? _countdown;
-    private bool _wasBusy;
-    private int _finished;
-    private long _finishedBytes;
-    private string? _finishedRoot;
+    private Countdown? _countdown;
     private bool _offlineTold;
     private int _ticks;
     private bool _gameRunning;
@@ -53,11 +51,13 @@ internal sealed class Companion : IDisposable
         _loop = Task.Run(RunAsync);
     }
 
-    public bool IsCounting
+    public bool IsCounting => Pending is not null;
+
+    public Countdown? Pending
     {
         get
         {
-            lock (_gate) return _countdown is not null;
+            lock (_gate) return _countdown is { IsOpen: true } countdown ? countdown : null;
         }
     }
 
@@ -111,19 +111,13 @@ internal sealed class Companion : IDisposable
 
         Watch(jobs, settings);
 
-        if (busy != _wasBusy)
-        {
-            if (!busy) Drained(settings);
-            _wasBusy = busy;
-        }
+        if (busy && Pending is { } countdown) Stop(countdown, "A new download started.");
+        if (_drain.Update(jobs) == DrainOutcome.Done) Drained(settings, _drain.Take());
 
         Flush(settings);
 
-        bool counting;
-        lock (_gate) counting = _countdown is not null;
-
         var wanted = Tray.Supported &&
-                     (_background || settings.TrayIcon || counting || (settings.Notify && (busy || _held.Count > 0)) ||
+                     (_background || settings.TrayIcon || IsCounting || (settings.Notify && (busy || _held.Count > 0)) ||
                       Environment.TickCount64 - Interlocked.Read(ref _notifiedAt) < LingerMilliseconds);
 
         if (wanted) Tray.Show(Tip(jobs));
@@ -147,9 +141,6 @@ internal sealed class Companion : IDisposable
                 switch (job.State)
                 {
                     case JobState.Done:
-                        _finished++;
-                        _finishedBytes += job.DownloadSize;
-                        _finishedRoot = job.Root;
                         if (settings.NotifyWhen == AppSettings.NotifyEach)
                             Post(settings, $"{job.Title} is ready", job.IsComplete
                                 ? $"Finished downloading into {job.Root}"
@@ -168,7 +159,7 @@ internal sealed class Companion : IDisposable
                 job.Message.StartsWith(DownloadManager.DiskGuardNote, StringComparison.Ordinal) && settings.NotifyProblems)
                 Post(settings, $"{job.Title} paused", job.Message, null);
 
-            if (job.State == JobState.Running && settings.NotifyAt.Count > 0)
+            if (job is { State: JobState.Running, IsChecking: false } && settings.NotifyAt.Count > 0)
             {
                 var crossed = settings.NotifyAt.Where(step => step > seen.Percent && step <= percent && step < 100).DefaultIfEmpty(0).Max();
                 if (crossed > 0 && job.Progress is { } progress)
@@ -189,68 +180,58 @@ internal sealed class Companion : IDisposable
         _offlineTold = offline;
     }
 
-    private void Drained(AppSettings settings)
+    private void Drained(AppSettings settings, DrainSummary done)
     {
-        if (_finished == 0) return;
+        var amount = $"{done.Builds} {(done.Builds == 1 ? "build" : "builds")}, {Format.Bytes(done.Bytes)} downloaded";
 
         if (settings.NotifyWhen == AppSettings.NotifyAll)
-            Post(settings, _finished == 1 ? "Your download is done" : "All downloads are done",
-                $"{_finished} {(_finished == 1 ? "build" : "builds")}, {Format.Bytes(_finishedBytes)} downloaded",
-                _finished == 1 ? _finishedRoot : settings.EffectiveInstallRoot);
+            Post(settings, done.Builds == 1 ? "Your download is done" : "All downloads are done", amount,
+                done.Builds == 1 ? done.Root : settings.EffectiveInstallRoot);
 
-        _finished = 0;
-        _finishedBytes = 0;
-        _finishedRoot = null;
+        var summary = $"Everything is done: {amount}.";
 
         switch (settings.WhenDone)
         {
             case AppSettings.DoneClose:
-                Task.Run(async () =>
-                {
-                    await Task.Delay(TimeSpan.FromSeconds(5)).ConfigureAwait(false);
-                    _close();
-                });
+                Start(settings, new Countdown(CountdownKind.Close, CloseDelay, summary), _close);
                 break;
             case AppSettings.DoneSleep:
-                StartCountdown(settings, "Going to sleep in 60 seconds", SystemPower.Sleep);
+                Start(settings, new Countdown(CountdownKind.Sleep, PowerDelay, summary), SystemPower.Sleep);
                 break;
             case AppSettings.DoneShutDown:
-                StartCountdown(settings, "Shutting down in 60 seconds", SystemPower.ShutDown);
+                Start(settings, new Countdown(CountdownKind.ShutDown, PowerDelay, summary), SystemPower.ShutDown);
                 break;
         }
     }
 
-    private void StartCountdown(AppSettings settings, string title, Action action)
+    private void Start(AppSettings settings, Countdown countdown, Action action)
     {
-        var countdown = new CancellationTokenSource();
-
         lock (_gate)
         {
             _countdown?.Cancel();
             _countdown = countdown;
         }
 
-        Tray.Show(title);
-        Tray.Notify(title, "Every download is done. Click here to cancel.", settings.NotifySound);
+        if (countdown.Kind != CountdownKind.Close)
+        {
+            var title = $"{countdown.Action} in {PowerDelay.TotalSeconds:0} seconds";
+            Tray.Show(title);
+            Tray.Notify(title, "Every download is done. Click here to cancel.", settings.NotifySound);
+        }
 
         Task.Run(async () =>
         {
-            try
-            {
-                await Task.Delay(Countdown, countdown.Token).ConfigureAwait(false);
-                action();
-            }
-            catch (OperationCanceledException)
-            {
-            }
-            finally
-            {
-                lock (_gate)
-                    if (ReferenceEquals(_countdown, countdown))
-                        _countdown = null;
-                countdown.Dispose();
-            }
+            if (!await countdown.WaitAsync().ConfigureAwait(false)) return;
+            if (_stop.IsCancellationRequested || _session.Downloads.Snapshot().Any(job => job.IsActive)) return;
+
+            action();
         });
+    }
+
+    private static void Stop(Countdown countdown, string reason)
+    {
+        if (!countdown.Cancel() || countdown.Kind == CountdownKind.Close) return;
+        Tray.Notify("The PC stays on", reason, false);
     }
 
     private void Post(AppSettings settings, string title, string text, string? folder)
@@ -293,15 +274,13 @@ internal sealed class Companion : IDisposable
 
         lock (_gate)
         {
-            if (_countdown is { } countdown)
-            {
-                countdown.Cancel();
-                _countdown = null;
-                Tray.Notify("Cancelled", "The PC stays on.", false);
-                return;
-            }
-
             folder = _clickFolder;
+        }
+
+        if (Pending is { Kind: not CountdownKind.Close } countdown)
+        {
+            Stop(countdown, "Cancelled.");
+            return;
         }
 
         switch (_session.Settings.NotifyClick)
@@ -322,6 +301,9 @@ internal sealed class Companion : IDisposable
         var paused = jobs.Where(job => job.State == JobState.Paused).ToList();
 
         var items = new List<TrayItem> { new("Open " + AppInfo.Name, _open) };
+
+        if (Pending is { } countdown)
+            items.Add(new(countdown.KeepLabel, () => Stop(countdown, "Cancelled.")));
 
         if (active.Count > 0)
             items.Add(new("Pause all", () =>
@@ -351,13 +333,16 @@ internal sealed class Companion : IDisposable
 
         var running = jobs.FirstOrDefault(job => job.State == JobState.Running);
         if (running is { Progress: { } progress })
-            lines.Add($"{running.Title}  {Format.Percent(running.Fraction)} · {Format.Rate(progress.BytesPerSecond)}");
+            lines.Add($"{running.Title}  {Format.Percent(running.Fraction)} · {(progress.IsChecking ? "checking" : Format.Rate(progress.BytesPerSecond))}");
         else if (running is not null)
             lines.Add($"{running.Title}  getting ready");
 
         if (_session.Http.IsOffline) lines.Add("Waiting for the internet");
 
         var queued = jobs.Count(job => job.State is JobState.Queued or JobState.Waiting);
+        if (running is null && jobs.Where(job => job.IsScheduled).Select(job => job.StartAt).Min() is { } start)
+            lines.Add($"Starts {StartTime.Describe(start)}");
+
         var paused = jobs.Count(job => job.State == JobState.Paused);
         var parts = new List<string>();
         if (queued > 0) parts.Add($"{queued} queued");
@@ -400,6 +385,7 @@ internal sealed class Companion : IDisposable
         if (Interlocked.Exchange(ref _disposed, 1) == 1) return;
 
         _stop.Cancel();
+        Pending?.Cancel();
 
         try
         {

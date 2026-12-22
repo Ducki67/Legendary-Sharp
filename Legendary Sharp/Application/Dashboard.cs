@@ -95,7 +95,7 @@ internal sealed class Dashboard(Session session)
 
             if (problem is not null) return card.Line(Problem(problem), Theme.Warning);
 
-            var speed = progress.IsWriting ? "writing" : Format.Rate(progress.BytesPerSecond);
+            var speed = progress.IsChecking ? "checking" : progress.IsWriting ? "writing" : Format.Rate(progress.BytesPerSecond);
             var eta = $"  {Format.Duration(progress.Eta)}";
             var more = queued > 0 ? $"  +{queued}" : string.Empty;
             if (speed.Length + eta.Length + more.Length + 5 <= inner) eta += " left";
@@ -110,6 +110,13 @@ internal sealed class Dashboard(Session session)
         if (jobs.FirstOrDefault(job => job.State == JobState.Waiting) is { } waiting)
             return card.Line($"{waiting.Title} is waiting", Theme.Dim)
                 .Line($"another window has {waiting.Blocker?.Build ?? "it"}", Theme.Muted);
+
+        if (running is null && queued > 0 && jobs.Where(job => job.IsActive).All(job => job.IsScheduled))
+        {
+            var start = jobs.Where(job => job.IsScheduled).Select(job => job.StartAt).Min() ?? DateTime.UtcNow;
+            return card.Line($"Starts {StartTime.Describe(start)}", Theme.Cyan)
+                .Line($"{queued} queued, {StartTime.Left(start - DateTime.UtcNow)}", Theme.Muted);
+        }
 
         if (running is not null || queued > 0)
             return card.Line("Starting the next one", Theme.Dim)

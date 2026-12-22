@@ -10,4 +10,5 @@ namespace Legendary_Sharp.Application;
 [JsonSerializable(typeof(QueueTicket))]
 [JsonSerializable(typeof(SavedQueue))]
 [JsonSerializable(typeof(ProbeCacheFile))]
+[JsonSerializable(typeof(SwitchState))]
 internal sealed partial class AppJson : JsonSerializerContext;
