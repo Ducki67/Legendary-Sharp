@@ -4,24 +4,35 @@ namespace Legendary_Sharp.Interface;
 
 internal sealed class ConfirmPrompt
 {
+    private static readonly string[] YesNo = ["Yes", "No"];
+
     private readonly string _question;
-    private bool _value;
+    private readonly IReadOnlyList<string> _options;
+    private int _index;
     private int _renderedLines;
 
-    private ConfirmPrompt(string question, bool initial)
+    private ConfirmPrompt(string question, IReadOnlyList<string> options, int initial)
     {
         _question = question;
-        _value = initial;
+        _options = options;
+        _index = initial;
     }
 
     public static bool? Ask(string question, bool defaultValue = true)
     {
         if (!ConsoleEx.SupportsColor || !ConsoleEx.IsInteractive) return Fallback(question, defaultValue);
         ConsoleEx.DiscardInput();
-        return new ConfirmPrompt(question, defaultValue).Run();
+        return new ConfirmPrompt(question, YesNo, defaultValue ? 0 : 1).Run() is { } picked ? picked == 0 : null;
     }
 
-    private bool? Run()
+    public static int? Pick(string question, IReadOnlyList<string> options)
+    {
+        if (!ConsoleEx.SupportsColor || !ConsoleEx.IsInteractive) return Fallback(question, true) ? 0 : null;
+        ConsoleEx.DiscardInput();
+        return new ConfirmPrompt(question, options, 0).Run();
+    }
+
+    private int? Run()
     {
         ConsoleEx.HideCursor();
         try
@@ -33,25 +44,25 @@ internal sealed class ConfirmPrompt
 
                 switch (key.Key)
                 {
-                    case ConsoleKey.LeftArrow or ConsoleKey.RightArrow or ConsoleKey.Tab:
-                        _value = !_value;
+                    case ConsoleKey.LeftArrow:
+                        _index = (_index + _options.Count - 1) % _options.Count;
+                        continue;
+                    case ConsoleKey.RightArrow or ConsoleKey.Tab:
+                        _index = (_index + 1) % _options.Count;
                         continue;
                     case ConsoleKey.Enter:
                         Clear();
-                        return _value;
+                        return _index;
                     case ConsoleKey.Escape:
                         Clear();
                         return null;
                 }
 
-                switch (char.ToLowerInvariant(key.KeyChar))
+                for (var index = 0; index < _options.Count; index++)
                 {
-                    case 'y':
-                        Clear();
-                        return true;
-                    case 'n':
-                        Clear();
-                        return false;
+                    if (Letter(_options[index]) != char.ToLowerInvariant(key.KeyChar)) continue;
+                    Clear();
+                    return index;
                 }
             }
         }
@@ -61,6 +72,8 @@ internal sealed class ConfirmPrompt
         }
     }
 
+    private static char Letter(string option) => char.ToLowerInvariant(option[0]);
+
     private void Render()
     {
         var line = new StyledLine()
@@ -68,10 +81,11 @@ internal sealed class ConfirmPrompt
             .Add(_question, Theme.Text, bold: true)
             .Add("   ", Theme.Text);
 
+        var letters = string.Join('/', _options.Select(Letter));
         var lines = new List<string>
         {
-            Output.Indent + line.Build() + Option("Yes", _value) + "  " + Option("No", !_value),
-            Output.Indent + "  " + Output.KeyHint("←→ switch   y/n pick   ⏎ confirm   esc cancel", ConsoleEx.Width - 6)
+            Output.Indent + line.Build() + string.Join("  ", _options.Select((option, index) => Option(option, index == _index))),
+            Output.Indent + "  " + Output.KeyHint($"←→ switch   {letters} pick   ⏎ confirm   esc cancel", ConsoleEx.Width - 6)
         };
 
         _renderedLines = ConsoleEx.Repaint(_renderedLines, lines);

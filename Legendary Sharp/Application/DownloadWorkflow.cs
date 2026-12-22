@@ -27,11 +27,25 @@ internal sealed record DownloadRequest
 
     public IReadOnlyList<FileEntry>? RepairFiles { get; init; }
 
-    public string Action => RepairFiles is not null ? "Repair" : IsAddon ? "Install UEFN" : "Download";
+    public BuildManifest? SwitchFrom { get; init; }
+
+    public bool IsSwitch => SwitchFrom is not null;
+
+    public string Action => IsSwitch ? "Switch" : RepairFiles is not null ? "Repair" : IsAddon ? "Install UEFN" : "Download";
 }
 
 internal static class DownloadWorkflow
 {
+    private static readonly string[] StartOptions = ["Yes", "Later", "No"];
+
+    public static DateTime? AskStart()
+    {
+        var answer = Prompt.Text("Start at what time? 01:00, 7pm and in 2h all work", "01:00", value =>
+            StartTime.TryParse(value, DateTime.Now, out _) ? null : "Try something like 01:00, 7pm or in 2h.");
+
+        return answer is not null && StartTime.TryParse(answer, DateTime.Now, out var start) ? start.ToUniversalTime() : null;
+    }
+
     public static async Task<DownloadJob?> QueueAsync(Session session, DownloadRequest request, CancellationToken cancellation)
     {
         var job = await PrepareAsync(session, request, cancellation).ConfigureAwait(false);
@@ -54,6 +68,16 @@ internal static class DownloadWorkflow
             Output.Blank();
             Output.Warn("This folder is already in your downloads.");
             Output.Hint("Open Downloads to see it, or pick another folder.");
+            return null;
+        }
+
+        if (VersionSwitch.Load(root) is { Ready: true }) VersionSwitch.Recover(root);
+
+        if (session.Downloads.IsSwitching(root))
+        {
+            Output.Blank();
+            Output.Warn("This build is being switched to another version right now.");
+            Output.Hint("Let it finish or cancel it in Downloads first.");
             return null;
         }
 
@@ -84,10 +108,16 @@ internal static class DownloadWorkflow
             return null;
         }
 
-        if (!HasRoomOnDisk(root, plan, out var free))
+        if (!HasRoomOnDisk(root, plan, out var needed, out var free))
         {
             Output.Blank();
-            Output.Error($"Not enough free space: {Format.Bytes(plan.WriteSize)} needed, {Format.Bytes(free)} available.");
+            Output.Error($"Not enough free space: {Format.Bytes(needed)} needed, {Format.Bytes(free)} available.");
+            return null;
+        }
+
+        if (!AcceptsQueueShortage(session, request, root, needed, free))
+        {
+            Output.Hint("Cancelled.");
             return null;
         }
 
@@ -129,28 +159,56 @@ internal static class DownloadWorkflow
         }
 
         var busy = AnnounceQueue(session);
+        DateTime? startAt = null;
 
-        if (!request.AssumeYes && ConsoleEx.IsInteractive)
+        if (!request.AssumeYes && ConsoleEx.IsInteractive && !AskWhen(request, busy, out startAt)) return null;
+
+        return new DownloadJob(request, root, plan, options with { SkipMissing = skipMissing }) { StartAt = startAt };
+    }
+
+    internal static bool AskWhen(DownloadRequest request, bool busy, out DateTime? startAt)
+    {
+        startAt = null;
+        Output.Blank();
+
+        var question = busy
+            ? $"Add the {request.Action.ToLowerInvariant()} to your downloads?"
+            : $"Start the {request.Action.ToLowerInvariant()}?";
+
+        while (true)
         {
-            Output.Blank();
-            var question = busy
-                ? $"Add the {request.Action.ToLowerInvariant()} to your downloads?"
-                : $"Start the {request.Action.ToLowerInvariant()}?";
+            var answer = Prompt.Pick(question, StartOptions);
 
-            if (Prompt.Ask(question) != true)
+            if (answer is null or 2)
             {
                 Output.Hint("Cancelled.");
-                return null;
+                return false;
             }
-        }
 
-        return new DownloadJob(request, root, plan, options with { SkipMissing = skipMissing });
+            if (answer == 0) return true;
+            if (AskStart() is not { } picked) continue;
+
+            startAt = picked;
+            return true;
+        }
     }
 
     public static DownloadJob CreateQuietly(Session session, DownloadRequest request)
     {
         var root = Path.GetFullPath(request.InstallRoot);
         Directory.CreateDirectory(root);
+
+        if (request.IsSwitch)
+        {
+            using var log = ResumeLog.Open(VersionSwitch.Folder(root));
+            using var local = VersionSwitch.OpenLocal(request, root);
+
+            return new DownloadJob(request, root, VersionSwitch.BuildPlan(request, root, log, local),
+                session.BuildDownloadOptions(VersionSwitch.NewFiles(root), request.Workers, request.CacheBudgetMiB,
+                    request.SkipMissing));
+        }
+
+        if (VersionSwitch.Load(root) is { Ready: true }) VersionSwitch.Recover(root);
 
         using var resume = ResumeLog.Open(InstallRecord.StateDirectory(root), request.IsAddon ? ResumeLog.AddonLog : ResumeLog.BaseLog);
         var plan = BuildPlan(request, request.Source.Manifest, root, resume, announce: false);
@@ -186,7 +244,7 @@ internal static class DownloadWorkflow
         return Prompt.Ask("Download into this folder anyway?", false) == true;
     }
 
-    private static bool AnnounceQueue(Session session)
+    internal static bool AnnounceQueue(Session session)
     {
         var mine = session.Downloads.Snapshot().Count(job => job.IsActive);
         var others = DownloadQueue.Others(session.Paths);
@@ -332,22 +390,27 @@ internal static class DownloadWorkflow
             : VerifiedBuilds.MissingFor(request.Source.Release?.Version ?? manifest.ShortVersion, preset.Key);
     }
 
-    internal static bool HasRoomOnDisk(string root, DownloadPlan plan, out long free)
+    internal static bool HasRoomOnDisk(string root, DownloadPlan plan, out long needed, out long free)
     {
-        free = long.MaxValue;
+        needed = DiskRoom.Needed(plan, root);
+        free = DiskRoom.Free(root) ?? long.MaxValue;
+        return free >= needed;
+    }
 
-        try
-        {
-            var drive = FolderPath.Drive(root);
-            if (drive is null) return true;
-            free = drive.AvailableFreeSpace;
-        }
-        catch (Exception error) when (error is ArgumentException or IOException or UnauthorizedAccessException)
-        {
-            return true;
-        }
+    internal static bool AcceptsQueueShortage(Session session, DownloadRequest request, string root, long needed, long free)
+    {
+        var reserved = session.Downloads.Reserved(root);
+        if (reserved == 0 || free - needed >= reserved) return true;
 
-        return free >= plan.WriteSize;
+        Output.Blank();
+        Output.Warn("This one fits by itself, but not together with your other downloads.");
+        Output.Detail($"{Format.Bytes(free)} is free. The others still need {Format.Bytes(reserved)} and this one needs " +
+                      $"{Format.Bytes(needed)}, so {Format.Bytes(reserved + needed - free)} is missing.");
+
+        if (request.AssumeYes || !ConsoleEx.IsInteractive) return true;
+
+        Output.Blank();
+        return Prompt.Ask("Add it anyway and free up some space later?", false) == true;
     }
 
     public static void SaveRecord(DownloadRequest request, string root, DownloadPlan plan, bool complete,
@@ -364,6 +427,8 @@ internal static class DownloadWorkflow
             CopyManifest(request, root);
             return;
         }
+
+        if (record.ManifestId != request.Source.ManifestId) File.Delete(InstallRecord.ManifestPath(root));
 
         record.BuildVersion = manifest.BuildVersion;
         record.ManifestId = request.Source.ManifestId;

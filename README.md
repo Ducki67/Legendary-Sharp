@@ -17,7 +17,7 @@ built for pulling old builds from Epic's CDN.
 <img src="docs/screenshots/main-menu.png" alt="The Legendary C# main menu" width="760">
 
 
-- Single 8 MB native exe with no dependencies, or a small installer that adds it to your terminal
+- Single 10 MB native exe with no dependencies, or a small installer that adds it to your terminal
 - Reads both manifest formats, binary and the pre-2021 JSON ones
 - Arrow key menu with mouse scrolling and click to pick, no commands to learn
 - Install tag picker with real sizes, so a full build is one keypress
@@ -25,13 +25,15 @@ built for pulling old builds from Epic's CDN.
 - UEFN on its own, or added to any build from 24.30, matched by changelist
 - Resumes after a crash or pause, even in the middle of a file, and verifies every chunk and file against the manifest
 - Cancel keeps what is downloaded, or deletes only the files that download created
+- Switch a build to another version and download only what changed, 40.40 to 40.41 is 9 GB instead of 154 GB
 - Add or remove install tags on a build you already have
 - Picks up builds you got elsewhere
 - Writes several files at once, so builds and UEFN with thousands of small files finish fast
 - Queue as many downloads as you like, they ease off when your PC is busy
 - Close the window and keep downloading in the background with **Ctrl+B**, with a tray icon next to the clock (Windows only)
 - Notifications when a build is ready, at the percentages you pick or when something goes wrong (Windows only)
-- Sleep or shut down the PC when everything is done (Windows only)
+- Limit the speed, or start downloads at a time you pick
+- Sleep or shut down the PC when everything is done, with a countdown you can stop (Windows only)
 - Pauses before the drive fills up and waits out internet drops on its own
 - Updates itself from the menu or with `L# update` (Windows only for now)
 
@@ -71,10 +73,10 @@ Run `L#` in a terminal or double click `LegendarySharp.exe`. Everything is in th
 | | |
 | --- | --- |
 | **Download a build** | Pick a season or jump straight to builds confirmed to download in full, choose how much of it you want, and go. **UEFN only** gets the editor on its own |
-| **My builds** | Verify, repair, resume an interrupted download, change install tags, uninstall, add UEFN and add builds found in your build folders |
+| **My builds** | Verify, repair, resume an interrupted download, switch to another version, change install tags, uninstall, add UEFN and add builds found in your build folders |
 | **Downloads** | Everything queued, running or finished, with pause, resume, reorder and cancel. **Ctrl+B** sends them to the background |
-| **Browse releases** | Every known build, type to filter, open one to check availability, read its manifest or download it |
-| **Settings** | Install folder, build folders, workers, memory budget, default preset, disk guard, background and notifications, logo animation, mouse and scrolling. Every option explains itself |
+| **Browse releases** | Every known build, type to filter, open one to check if Epic still has all of it, read its manifest or download it |
+| **Settings** | Install folder, build folders, workers, speed limit, memory budget, default preset, disk guard, background and notifications, logo animation, mouse and scrolling. Every option explains itself |
 
 Downloads go to `Documents\FortniteBuilds` unless you change the install root. The suggested folder is
 highlighted, so typing, pasting or dragging a folder in replaces it.
@@ -93,6 +95,8 @@ L# list --confirmed
 L# info 23.50-CL-24441668
 L# download 23.50-CL-24441668 --preset playable --folder D:\Builds\23.50
 L# download "UEFN 27.10"
+L# check 23.50-CL-24441668
+L# switch D:\Builds\23.40 --to 23.50-CL-24441668
 L# verify D:\Builds\23.50 --json
 ```
 
@@ -100,11 +104,13 @@ L# verify D:\Builds\23.50 --json
 | --- | --- |
 | `list [text]` | Builds that can be downloaded, filtered by text, `--season`, `--confirmed`, or `--uefn` for UEFN releases |
 | `info <build>` | Sizes per preset and tag, and how much of it Epic still hosts |
-| `download <build>` | Downloads and waits, `--preset` or `--tags`, `--folder`, `--skip-missing` |
+| `check <build>` | Asks Epic about every piece of it and says what is missing |
+| `download <build>` | Downloads and waits, `--preset` or `--tags`, `--folder`, `--skip-missing`, `--limit <MiB/s>`, `--at <time>` |
 | `download "UEFN <v>"` | UEFN on its own, or into a build when `--folder` points at one |
 | `builds` | Builds you have installed |
 | `verify <folder>` | Hashes every file |
 | `repair <folder>` | Verifies, then downloads anything broken |
+| `switch <folder>` | Turns it into the version after `--to`, downloads only what changed |
 | `update` | Installs the newest release if there is one, Windows only |
 
 Exit codes are 0 done, 1 failed, 2 wrong usage, 3 finished with files missing or broken, and 130 when
@@ -134,9 +140,30 @@ either downloads in full with any preset, or it is missing core files even on **
 The app knows the result for each build. Working ones get a tick in the menu, broken ones say how many
 files they will be missing. The full list is in [docs/BUILDS.md](docs/BUILDS.md).
 
-Open any build under **Browse releases** and choose **Check availability** to sample the CDN before
-committing. If part of it is gone you are offered the chance to take whatever survives, and told
-afterwards which files could not be built.
+Open any build under **Browse releases** and choose **Check this build**, or run `L# check <build>`, to ask
+Epic about every single piece of it. You get one clear answer: it downloads in full, it is missing files, or
+it is gone. If part of it is missing you see what each preset would lose, and you can still download
+whatever survives.
+
+## Switch a build to another version
+
+Pick a build in **My builds**, choose **Switch version** and pick the version you want. Files both versions
+share stay, and changed files are put together from what you already have plus the pieces that are new. The
+closer the versions, the less there is to download:
+
+<img src="docs/screenshots/switch-version.png" alt="What a switch downloads, before it starts" width="760">
+
+| Full build | Whole build | Switching downloads |
+| --- | --- | --- |
+| 40.40 to 40.41 | 154 GB | 9 GB |
+| 23.40 to 23.50 | 47 GB | 9.5 GB |
+| 18.21 to 18.30 | 41 GB | 7.5 GB |
+| 23.50 to 34.10 | 115 GB | 113.5 GB |
+
+The build you have keeps working until the new one is complete and checked, then they swap. Cancel any
+time before that and nothing has changed. That means it needs free space for the changed files until it is
+done, the app tells you how much before it starts. Your own files in the folder are kept, UEFN is
+removed because it only works with its own version, and the folder keeps its name.
 
 ## UEFN
 
@@ -162,6 +189,9 @@ start, and you can choose to delete what it created instead. **Cancel** keeps wh
 **Cancel and delete** removes only the files that download created. Files that were already in the folder
 are never touched.
 
+Press **L** in Downloads to limit the speed, it works right away. Press **S** to start a download later, at
+a time like `01:00`, `7pm` or `in 2h`. The PC stays awake until then.
+
 While one runs it eases off when Fortnite is open, when other programs max out the CPU or when memory is
 nearly full, and speeds back up after. Turn that off in **Settings**. Downloads from other windows take
 turns with yours instead of fighting over bandwidth.
@@ -179,6 +209,7 @@ Everything here is off until you turn it on in **Settings**, **Background and no
 - pop-ups when each build or the whole queue is done, at 25, 50, 75 or 90%, and when something fails
 - what clicking a pop-up does, open the build folder or the app
 - close the app, sleep or shut down once everything is done, with 60 seconds to cancel
+- a separate speed limit for the background
 
 Pop-ups wait while you play fullscreen and show once you are back.
 
@@ -191,8 +222,10 @@ A download pauses on its own when the drive gets below 5 GiB free, change or tur
 
 ## Something went wrong
 
-Errors are saved to `%LOCALAPPDATA%\LegendarySharp\log.txt`, or `~/.local/share/LegendarySharp/log.txt`
-on Linux. Attach it when you open an issue.
+Press **C** when an error shows up, pick **Copy an error report** on a failed download, or use **Copy the last
+error** in **Settings**, then paste it into your issue (Windows only). Your username and PC name are left out.
+Everything is also saved to `%LOCALAPPDATA%\LegendarySharp\log.txt`, or
+`~/.local/share/LegendarySharp/log.txt` on Linux, so attach that there.
 
 ## Build it
 

@@ -26,6 +26,7 @@ internal sealed class ChunkSource : IDisposable
     private readonly string[] _contentMirrors;
     private readonly int _attempts;
     private readonly TimeSpan _stallTimeout;
+    private readonly SpeedLimiter? _limiter;
 
     private readonly CancellationTokenSource _closing = new();
     private readonly Lock _reconnectGate = new();
@@ -35,7 +36,8 @@ internal sealed class ChunkSource : IDisposable
     private int _offline;
     private Task? _reconnect;
 
-    public ChunkSource(IReadOnlyList<string> mirrors, int connections, TimeSpan stallTimeout, int attempts = 10)
+    public ChunkSource(IReadOnlyList<string> mirrors, int connections, TimeSpan stallTimeout, int attempts = 10,
+        SpeedLimiter? limiter = null)
     {
         if (mirrors.Count == 0) throw new ArgumentException("At least one mirror is required.", nameof(mirrors));
 
@@ -43,6 +45,7 @@ internal sealed class ChunkSource : IDisposable
         _contentMirrors = [.. _mirrors.Select(ContentMirror)];
         _attempts = Math.Max(_mirrors.Length, attempts);
         _stallTimeout = stallTimeout;
+        _limiter = limiter;
 
         var handler = new SocketsHttpHandler
         {
@@ -141,6 +144,13 @@ internal sealed class ChunkSource : IDisposable
                 while ((read = await body.ReadAsync(buffer, stall.Token).ConfigureAwait(false)) > 0)
                 {
                     target.Write(buffer, 0, read);
+
+                    if (_limiter is { IsOn: true })
+                    {
+                        stall.CancelAfter(Timeout.InfiniteTimeSpan);
+                        await _limiter.TakeAsync(read, cancellation).ConfigureAwait(false);
+                    }
+
                     stall.CancelAfter(_stallTimeout);
                 }
             }
@@ -164,10 +174,13 @@ internal sealed class ChunkSource : IDisposable
     public async Task<ChunkPresence> ProbeAsync(ChunkInfo chunk, BuildManifest manifest, CancellationToken cancellation)
     {
         var path = chunk.BuildPath(manifest.FeatureLevel);
+        var mirrors = Mirrors(manifest);
+        var start = (int)((uint)Interlocked.Increment(ref _cursor) % (uint)mirrors.Length);
         var answered = false;
 
-        foreach (var mirror in Mirrors(manifest))
+        for (var turn = 0; turn < mirrors.Length; turn++)
         {
+            var mirror = mirrors[(start + turn) % mirrors.Length];
             using var stall = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
             stall.CancelAfter(_stallTimeout);
 

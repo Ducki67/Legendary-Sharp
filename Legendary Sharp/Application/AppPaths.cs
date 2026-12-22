@@ -24,12 +24,21 @@ internal sealed class AppPaths
 
     public string SettingsFile { get; }
 
+    internal static string? Override { get; set; }
+
     public static AppPaths Create()
     {
+        if (Override is { } root) return At(root);
+
         var baseFolder = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData, Environment.SpecialFolderOption.Create);
         if (string.IsNullOrEmpty(baseFolder)) baseFolder = AppContext.BaseDirectory;
 
-        var paths = new AppPaths(Path.Combine(baseFolder, "LegendarySharp"));
+        return At(Path.Combine(baseFolder, "LegendarySharp"));
+    }
+
+    internal static AppPaths At(string root)
+    {
+        var paths = new AppPaths(root);
         Directory.CreateDirectory(paths.Root);
         Directory.CreateDirectory(paths.Manifests);
         return paths;

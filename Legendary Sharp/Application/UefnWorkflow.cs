@@ -1,3 +1,4 @@
+using Legendary_Sharp.Downloader.Manifest;
 using Legendary_Sharp.Fortnite;
 using Legendary_Sharp.Interface;
 
@@ -39,6 +40,33 @@ internal static class UefnWorkflow
         }
 
         return await InstallAsync(session, build.Root, release, cancellation).ConfigureAwait(false);
+    }
+
+    public static async Task<BuildManifest?> LoadAddonAsync(Session session, OpenedBuild build, CancellationToken cancellation)
+    {
+        if (!build.Record.HasUefn) return null;
+
+        using var spinner = Spinner.Start("Reading the UEFN files");
+
+        try
+        {
+            var local = InstallRecord.UefnManifestPath(build.Root);
+
+            if (File.Exists(local))
+                return await ManifestLoader.LoadFileAsync(local, cancellation).ConfigureAwait(false);
+
+            if (build.Record.UefnManifestId.Length == 0) return null;
+
+            var resolved = await ManifestResolver
+                .ResolveAsync(build.Record.UefnManifestId, session.Http, session.Paths, null, cancellation)
+                .ConfigureAwait(false);
+
+            return resolved.Manifest;
+        }
+        catch (Exception error) when (error is not OperationCanceledException)
+        {
+            return null;
+        }
     }
 
     public static async Task<ResolvedManifest> ResolveAsync(Session session, UefnRelease release, CancellationToken cancellation) =>

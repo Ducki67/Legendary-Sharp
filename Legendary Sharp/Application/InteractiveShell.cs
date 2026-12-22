@@ -118,7 +118,7 @@ internal sealed class InteractiveShell(Session session, bool fromTray = false)
                 Output.Blank();
                 Output.Error(error.Message);
                 if (ErrorLog.Write(error, action.ToString()) is { } log) Output.Hint($"Details were saved to {log}");
-                ConsoleEx.PauseForKey("Press any key to go back.");
+                ErrorReport.Offer(session, action.ToString(), error, "any other key goes back");
             }
         }
     }
@@ -132,24 +132,29 @@ internal sealed class InteractiveShell(Session session, bool fromTray = false)
         return Prompt.Ask("Bring them here?") == true;
     }
 
-    public static void Header(string place)
+    public static void Header(string place) => ConsoleEx.Screen(() => Place(place));
+
+    public static IReadOnlyList<string> Place(string place)
     {
         var width = Math.Min(ConsoleEx.Width - Output.Indent.Length - 1, 110);
-        ConsoleEx.Screen(
+        return
         [
             string.Empty,
             Output.Indent + Logo.Mark() + "  " + Theme.Paint("v" + AppInfo.Label, Theme.Muted) +
             Theme.Paint("   ›   ", Theme.Line) + Theme.Emphasis(place, Theme.Text),
             Output.Indent + Output.GradientRule(width, 0.35d),
             string.Empty
-        ]);
+        ];
     }
 
     public static void Header()
     {
-        var lines = Logo.Lines(AppInfo.Tagline);
-        lines.Add(string.Empty);
-        ConsoleEx.Screen(lines);
+        ConsoleEx.Screen(() =>
+        {
+            var lines = Logo.Lines(AppInfo.Tagline);
+            lines.Add(string.Empty);
+            return lines;
+        });
     }
 
     private bool PickMain(out MainAction action)
@@ -162,7 +167,7 @@ internal sealed class InteractiveShell(Session session, bool fromTray = false)
         {
             new(MainAction.Download, "Download a build", download),
             new(MainAction.Downloads, "Downloads", DownloadsNote()),
-            new(MainAction.Library, "My builds", "verify, repair, resume, change tags, uninstall or add UEFN"),
+            new(MainAction.Library, "My builds", "verify, repair, switch version, change tags, uninstall or add UEFN"),
             new(MainAction.Browse, "Browse releases", "every known build across the manifest archives"),
             new(MainAction.Settings, "Settings", "downloads, background, notifications and how it looks"),
             new(MainAction.Quit, "Quit", string.Empty)
@@ -381,7 +386,7 @@ internal sealed class InteractiveShell(Session session, bool fromTray = false)
         if (running is { Progress: { } progress })
         {
             lines.Add(Output.Indent + Theme.Emphasis("▌", Theme.Accent) + " " +
-                      Theme.Paint(progress.IsWriting ? "Writing files " : "Downloading ", Theme.Dim) + Theme.Emphasis(running.Title, Theme.Cyan) + "  " +
+                      Theme.Paint(progress.IsChecking ? "Checking " : progress.IsWriting ? "Writing files " : "Downloading ", Theme.Dim) + Theme.Emphasis(running.Title, Theme.Cyan) + "  " +
                       Output.ProgressBar(progress.Fraction, bar) + "  " +
                       Theme.Emphasis(Format.Percent(progress.Fraction), Theme.Text) +
                       Theme.Paint($"  {Format.Duration(progress.Eta)} left", Theme.Muted));
@@ -396,6 +401,12 @@ internal sealed class InteractiveShell(Session session, bool fromTray = false)
             lines.Add(Output.Indent + Theme.Paint("◌ ", Theme.Muted) +
                       Theme.Paint($"{waiting.Title} is waiting for another window to finish " +
                                   $"{waiting.Blocker?.Build ?? "its download"}", Theme.Dim));
+        }
+        else if (running is null && queued > 0 && jobs.Where(job => job.IsActive).All(job => job.IsScheduled))
+        {
+            var start = jobs.Where(job => job.IsScheduled).Select(job => job.StartAt).Min() ?? DateTime.UtcNow;
+            lines.Add(Output.Indent + Theme.Paint("○ ", Theme.Cyan) +
+                      Theme.Paint($"{queued} queued, starting {StartTime.Describe(start)}", Theme.Dim));
         }
         else if (running is not null || queued > 0)
         {
@@ -522,7 +533,7 @@ internal sealed class InteractiveShell(Session session, bool fromTray = false)
         return builds.All(entry => entry.IsKnownPatchy) ? $"{count}   ! none download in full" : count;
     }
 
-    private static string Describe(ReleaseEntry entry)
+    internal static string Describe(ReleaseEntry entry)
     {
         var parts = new List<string>();
 

@@ -74,7 +74,7 @@ internal static class VerifyWorkflow
         Output.Blank();
     }
 
-    private static DownloadProgress ToDownloadProgress(VerifyProgress progress, int total)
+    internal static DownloadProgress ToDownloadProgress(VerifyProgress progress, int total)
     {
         var rate = progress.Elapsed.TotalSeconds > 0.5d
             ? progress.BytesDone / progress.Elapsed.TotalSeconds

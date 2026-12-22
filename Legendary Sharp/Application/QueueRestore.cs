@@ -33,7 +33,9 @@ internal sealed class QueueRestore(Session session)
                 : $"{saved.Count} downloads were still queued when the app last closed.");
             Output.Blank();
 
-            foreach (var job in saved.Take(8)) Output.Bullet($"{job.Build}   {job.Root}");
+            foreach (var job in saved.Take(8))
+                Output.Bullet($"{job.Build}   {job.Root}" +
+                              (job.StartAt > DateTime.UtcNow ? $"   starts {StartTime.Describe(job.StartAt.Value)}" : string.Empty));
             if (saved.Count > 8) Output.Detail($"and {saved.Count - 8} more");
 
             Output.Blank();
@@ -73,8 +75,16 @@ internal sealed class QueueRestore(Session session)
     {
         try
         {
+            if (job.IsSwitch && VersionSwitch.Recover(job.Root))
+            {
+                Output.Success($"{job.Build} was almost done and is finished now.");
+                return;
+            }
+
             var source = await RestoreSourceAsync(job, cancellation).ConfigureAwait(false);
-            var restored = DownloadWorkflow.CreateQuietly(session, RestoreRequest(job, source));
+            var restored = DownloadWorkflow.CreateQuietly(session,
+                await RestoreRequestAsync(job, source, cancellation).ConfigureAwait(false));
+            restored.StartAt = job.StartAt?.ToUniversalTime();
             if (paused)
             {
                 restored.Move(JobState.Paused, "Paused, progress is saved.");
@@ -89,12 +99,18 @@ internal sealed class QueueRestore(Session session)
         }
     }
 
-    private static DownloadRequest RestoreRequest(SavedJob job, ResolvedManifest source) => new()
+    private static async Task<DownloadRequest> RestoreRequestAsync(
+        SavedJob job,
+        ResolvedManifest source,
+        CancellationToken cancellation) => new()
     {
         Source = source,
         InstallRoot = job.Root,
         Tags = job.Tags,
         IsAddon = job.IsAddon,
+        SwitchFrom = job.IsSwitch
+            ? await ManifestLoader.LoadFileAsync(VersionSwitch.SourceManifest(job.Root), cancellation).ConfigureAwait(false)
+            : null,
         SkipMissing = job.SkipMissing
     };
 
@@ -107,7 +123,8 @@ internal sealed class QueueRestore(Session session)
         {
             try
             {
-                var request = RestoreRequest(job, await RestoreSourceAsync(job, cancellation).ConfigureAwait(false));
+                var request = await RestoreRequestAsync(job,
+                    await RestoreSourceAsync(job, cancellation).ConfigureAwait(false), cancellation).ConfigureAwait(false);
                 if (InstallDiscard.IsAllowed(request, job.Root)) prepared.Add((job, request));
                 else skipped++;
             }
@@ -147,9 +164,13 @@ internal sealed class QueueRestore(Session session)
 
     private async Task<ResolvedManifest> RestoreSourceAsync(SavedJob job, CancellationToken cancellation)
     {
-        var stored = job.IsAddon ? InstallRecord.UefnManifestPath(job.Root) : InstallRecord.ManifestPath(job.Root);
+        var stored = job.IsSwitch ? VersionSwitch.TargetManifest(job.Root)
+            : job.IsAddon ? InstallRecord.UefnManifestPath(job.Root) : InstallRecord.ManifestPath(job.Root);
 
-        if (File.Exists(stored))
+        var record = InstallRecord.TryLoad(job.Root);
+        var known = job.IsSwitch ? job.ManifestId : job.IsAddon ? record?.UefnManifestId : record?.ManifestId;
+
+        if (File.Exists(stored) && known == job.ManifestId)
             return new ResolvedManifest(
                 await ManifestLoader.LoadFileAsync(stored, cancellation).ConfigureAwait(false),
                 job.ManifestId, "install folder", null);

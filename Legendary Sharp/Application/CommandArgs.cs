@@ -9,7 +9,7 @@ internal sealed class CommandArgs
 
     private static readonly HashSet<string> Values = new(StringComparer.OrdinalIgnoreCase)
     {
-        "season", "preset", "tags", "folder"
+        "season", "preset", "tags", "folder", "limit", "at", "to"
     };
 
     private readonly Dictionary<string, string> _options = new(StringComparer.OrdinalIgnoreCase);

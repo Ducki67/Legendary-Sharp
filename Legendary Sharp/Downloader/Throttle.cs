@@ -1,6 +1,6 @@
 namespace Legendary_Sharp.Downloader;
 
-internal sealed class Throttle(int limit)
+internal sealed class Throttle(int limit, Func<int>? cap = null)
 {
     private readonly Lock _gate = new();
     private readonly Queue<TaskCompletionSource> _waiters = new();
@@ -18,6 +18,8 @@ internal sealed class Throttle(int limit)
             lock (_gate) return _limit;
         }
     }
+
+    public int Allowed => Math.Max(1, Math.Min(Limit, cap?.Invoke() ?? int.MaxValue));
 
     public string Reason
     {
@@ -43,7 +45,7 @@ internal sealed class Throttle(int limit)
 
         lock (_gate)
         {
-            if (_active < _limit && _waiters.Count == 0)
+            if (HasRoom && _waiters.Count == 0)
             {
                 _active++;
                 return;
@@ -68,9 +70,11 @@ internal sealed class Throttle(int limit)
         }
     }
 
+    private bool HasRoom => _active < Math.Max(1, Math.Min(_limit, cap?.Invoke() ?? int.MaxValue));
+
     private void GrantWaiting()
     {
-        while (_active < _limit && _waiters.TryDequeue(out var waiter))
+        while (HasRoom && _waiters.TryDequeue(out var waiter))
             if (waiter.TrySetResult())
                 _active++;
     }

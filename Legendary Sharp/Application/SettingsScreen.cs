@@ -10,6 +10,7 @@ internal sealed class SettingsScreen(Session session)
         InstallRoot,
         LibraryFolders,
         Workers,
+        Speed,
         Memory,
         Preset,
         CatalogAge,
@@ -19,6 +20,7 @@ internal sealed class SettingsScreen(Session session)
         DiskGuard,
         Animation,
         Mouse,
+        Report,
         Reset,
         Back
     }
@@ -31,6 +33,7 @@ internal sealed class SettingsScreen(Session session)
         {
             InteractiveShell.Header("Settings");
             var settings = session.Settings;
+            var problem = ErrorLog.Last(session.Paths);
 
             var choices = new List<Choice<Field>>
             {
@@ -45,6 +48,10 @@ internal sealed class SettingsScreen(Session session)
                 }),
                 Choice<Field>.Group("Downloading"),
                 new(Field.Workers, "Parallel workers", settings.Workers.ToString()),
+                new(Field.Speed, "Speed limit", AppSettings.DescribeSpeed(settings.SpeedLimitMiB))
+                {
+                    Tint = settings.SpeedLimitMiB > 0d ? Theme.Warning : null
+                },
                 new(Field.Memory, "Memory budget", $"{settings.CacheBudgetMiB} MiB"),
                 new(Field.Preset, "Default preset", Describe(settings.Preset)),
                 Switch(Field.EaseOff, "Ease off when busy", settings.EaseOff, "fewer workers while you play"),
@@ -60,6 +67,9 @@ internal sealed class SettingsScreen(Session session)
                 new(Field.Mouse, "Mouse and scrolling", DescribePointer(settings)),
                 Choice<Field>.Group("Advanced"),
                 new(Field.CatalogAge, "Release index max age", $"{settings.CatalogMaxAgeHours} hours"),
+                new(Field.Report, "Copy the last error", problem is null
+                    ? "nothing has gone wrong yet"
+                    : $"{problem.When:yyyy-MM-dd HH:mm}   {ErrorReport.Clean(problem.Context)}", problem is not null),
                 new(Field.Reset, "Reset to defaults", "restore every setting") { Tint = Theme.Warning },
                 new(Field.Back, "Back", string.Empty)
             };
@@ -73,6 +83,7 @@ internal sealed class SettingsScreen(Session session)
             if (!Edit(field, settings)) continue;
 
             settings.Save(session.Paths);
+            session.ApplySpeedLimit();
         }
     }
 
@@ -97,6 +108,14 @@ internal sealed class SettingsScreen(Session session)
                 var value = Prompt.Number("Parallel workers", settings.Workers, 1, 64);
                 if (value is null) return false;
                 settings.Workers = value.Value;
+                return true;
+            }
+
+            case Field.Speed:
+            {
+                var value = Prompt.Speed("Speed limit", settings.SpeedLimitMiB);
+                if (value is null) return false;
+                settings.SpeedLimitMiB = value.Value;
                 return true;
             }
 
@@ -174,12 +193,21 @@ internal sealed class SettingsScreen(Session session)
                 return true;
             }
 
+            case Field.Report:
+                if (ErrorLog.Last(session.Paths) is { } last)
+                {
+                    ErrorReport.Copy(ErrorReport.Compose(settings, last.Context, last.Details, last.When), session.Paths);
+                    ConsoleEx.PauseForKey("Press any key to go back.");
+                }
+                return false;
+
             case Field.Reset:
             {
                 if (Prompt.Ask("Reset every setting to its default?", false) != true) return false;
 
                 settings.ResetToDefaults();
                 settings.Save(session.Paths);
+                session.ApplySpeedLimit();
                 ConsoleEx.ApplyPointer(settings.Pointer);
 
                 Output.Blank();
@@ -226,6 +254,7 @@ internal sealed class SettingsScreen(Session session)
         Field.InstallRoot => "New builds go into a folder named after the version inside this one. Builds you already have stay where they are.",
         Field.LibraryFolders => "Extra folders to look in for builds you got somewhere else. They show up in My builds and can be added from there.",
         Field.Workers => "How many chunks download at the same time. More is faster on a good connection, fewer is lighter on the PC.",
+        Field.Speed => "Keeps downloads under this speed so the rest of your internet stays usable. Works right away, also on a running download. Background downloads can have their own.",
         Field.Memory => "How much memory is used to keep chunks that more than one file needs, so they are not downloaded twice.",
         Field.Preset => "Which parts of a build are picked by default when you download one. You can still change them every time.",
         Field.EaseOff => "Uses fewer workers while a game is running or the PC is busy, then speeds back up.",
@@ -235,6 +264,7 @@ internal sealed class SettingsScreen(Session session)
         Field.Animation => "The logo sweeps in when the app starts. Any key skips it.",
         Field.Mouse => "Scroll the lists with the mouse wheel and click to pick, or stick to the keyboard.",
         Field.CatalogAge => "How old the list of known builds can get before it is downloaded again.",
+        Field.Report => "Copies the last thing that went wrong, ready to paste into Discord or a GitHub issue. Your username and PC name are left out.",
         Field.Reset => "Puts every setting back to how it was on a fresh install. Your builds are not touched.",
         _ => null
     };

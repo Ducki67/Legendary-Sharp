@@ -88,7 +88,7 @@ internal sealed class BrowseScreen(Session session, Func<ReleaseEntry, Cancellat
             var actions = new List<Choice<BrowseAction>>
             {
                 new(BrowseAction.Download, "Download this build", "pick install tags and a folder", entry.HasManifest),
-                new(BrowseAction.Check, "Check availability", "sample the CDN for missing chunks", entry.HasManifest),
+                new(BrowseAction.Check, "Check this build", "ask Epic's servers if every piece of it is still there", entry.HasManifest),
                 new(BrowseAction.Info, "Show manifest details", "files, chunks and sizes", entry.HasManifest),
                 new(BrowseAction.Tags, "Show install tags", "what each tag costs", entry.HasManifest),
                 new(BrowseAction.Back, "Back to the list", string.Empty)
@@ -106,10 +106,10 @@ internal sealed class BrowseScreen(Session session, Func<ReleaseEntry, Cancellat
                     return true;
 
                 case BrowseAction.Check:
-                    await BuildView
-                        .ShowAvailabilityAsync(session, await ResolveAsync(entry, cancellation).ConfigureAwait(false),
-                            cancellation)
-                        .ConfigureAwait(false);
+                    Output.Blank();
+                    var target = await ResolveAsync(entry, cancellation).ConfigureAwait(false);
+                    CheckWorkflow.Show(await CheckWorkflow.RunAsync(session, target, false, cancellation)
+                        .ConfigureAwait(false));
                     ConsoleEx.PauseForKey("Press any key to go back.");
                     continue;
 

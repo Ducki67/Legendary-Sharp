@@ -15,6 +15,7 @@ internal sealed class BackgroundSettingsScreen(Session session)
         Click,
         Done,
         Workers,
+        Speed,
         Test,
         Back
     }
@@ -65,6 +66,12 @@ internal sealed class BackgroundSettingsScreen(Session session)
                 },
                 Choice<Field>.Group("In the background"),
                 new(Field.Workers, "Workers", $"{settings.BackgroundWorkers}, the window uses {settings.Workers}"),
+                new(Field.Speed, "Speed limit", settings.BackgroundSpeedLimitMiB is { } limit
+                    ? AppSettings.DescribeSpeed(limit)
+                    : $"same as the window, {AppSettings.DescribeSpeed(settings.SpeedLimitMiB)}")
+                {
+                    Tint = settings.BackgroundSpeedLimitMiB > 0d ? Theme.Warning : null
+                },
                 new(Field.Back, "Back", string.Empty)
             };
 
@@ -152,6 +159,29 @@ internal sealed class BackgroundSettingsScreen(Session session)
                 return true;
             }
 
+            case Field.Speed:
+            {
+                var options = new List<Choice<int>>
+                {
+                    new(0, "Same as the window", AppSettings.DescribeSpeed(settings.SpeedLimitMiB)),
+                    new(1, "Its own limit", "pick a speed for the background"),
+                    new(2, "No limit", "full speed while the window is closed")
+                };
+
+                if (!SelectionList<int>.TryPick("Speed limit in the background", options, out var picked)) return false;
+
+                if (picked == 1)
+                {
+                    var value = Prompt.Speed("Speed limit in the background",
+                        settings.BackgroundSpeedLimitMiB is > 0d and var current ? current : 10d);
+                    if (value is null) return false;
+                    settings.BackgroundSpeedLimitMiB = value.Value;
+                }
+                else settings.BackgroundSpeedLimitMiB = picked == 0 ? null : 0d;
+
+                return true;
+            }
+
             case Field.Test:
                 Companion.Test(settings);
                 Output.Blank();
@@ -189,6 +219,7 @@ internal sealed class BackgroundSettingsScreen(Session session)
         Field.Test => "Shows a sample pop-up right now so you can see where it appears.",
         Field.Done => "Close the app, sleep or shut down once every download is finished. Sleep and shut down wait 60 seconds first, click the pop-up to cancel.",
         Field.Workers => "Fewer workers while downloading in the background keeps the PC smooth. Press ctrl+b with downloads running to send them there.",
+        Field.Speed => "A separate speed limit for when the window is closed, so downloads never get in the way of what you are doing.",
         _ => null
     };
 

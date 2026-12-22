@@ -9,9 +9,13 @@ internal static class DownloadPlanner
         BuildManifest manifest,
         IReadOnlyList<string>? tags,
         IReadOnlySet<string>? alreadyComplete = null,
-        PartialFile? partial = null)
+        PartialFile? partial = null,
+        IReadOnlySet<string>? kept = null,
+        IReadOnlySet<ChunkGuid>? local = null)
     {
         var selected = SelectFiles(manifest, tags);
+        if (kept is { Count: > 0 }) selected.RemoveAll(file => kept.Contains(file.FileName));
+
         var selectedInstallSize = selected.Sum(file => file.Size);
 
         var pending = alreadyComplete is null or { Count: 0 }
@@ -19,7 +23,7 @@ internal static class DownloadPlanner
             : [.. selected.Where(file => !alreadyComplete.Contains(file.FileName))];
 
         return Build(manifest, pending, tags ?? [], manifest.Files.Count - selected.Count,
-            selected.Count - pending.Count, selectedInstallSize, partial);
+            selected.Count - pending.Count, selectedInstallSize, partial, ChunkSize(manifest, selected, local), local);
     }
 
     public static DownloadPlan CreateForFiles(
@@ -30,7 +34,7 @@ internal static class DownloadPlanner
     {
         var ordered = files.ToList();
         ordered.Sort(static (left, right) => string.CompareOrdinal(left.FileName, right.FileName));
-        return Build(manifest, ordered, tags, 0, 0, ordered.Sum(file => file.Size), partial);
+        return Build(manifest, ordered, tags, 0, 0, ordered.Sum(file => file.Size), partial, ChunkSize(manifest, ordered));
     }
 
     public static List<FileEntry> SelectFiles(BuildManifest manifest, IReadOnlyList<string>? tags)
@@ -66,7 +70,9 @@ internal static class DownloadPlanner
         int skippedByTag,
         int alreadyComplete,
         long selectedInstallSize,
-        PartialFile? partial)
+        PartialFile? partial,
+        long selectedDownloadSize,
+        IReadOnlySet<ChunkGuid>? local = null)
     {
         if (partial is not null && !pending.Any(file => file.FileName == partial.FileName)) partial = null;
 
@@ -83,6 +89,9 @@ internal static class DownloadPlanner
             if (!existed) order.Add(part.Guid);
         }
 
+        var downloadSize = order.Where(guid => local?.Contains(guid) != true).Sum(guid => manifest.Chunk(guid).CompressedSize);
+        var writeSize = pending.Sum(file => file.Size) - (partial?.Bytes ?? 0);
+
         return new DownloadPlan
         {
             Manifest = manifest,
@@ -92,12 +101,27 @@ internal static class DownloadPlanner
             SelectedTags = tags,
             SkippedByTag = skippedByTag,
             AlreadyComplete = alreadyComplete,
-            DownloadSize = order.Sum(guid => manifest.Chunk(guid).CompressedSize),
-            WriteSize = pending.Sum(file => file.Size) - (partial?.Bytes ?? 0),
+            DownloadSize = downloadSize,
+            WriteSize = writeSize,
+            EarlierDownload = Math.Max(0, selectedDownloadSize - downloadSize),
+            EarlierWritten = Math.Max(0, selectedInstallSize - writeSize),
             Partial = partial,
+            Local = local ?? new HashSet<ChunkGuid>(),
             SelectedInstallSize = selectedInstallSize,
             PeakCacheBytes = PeakCacheBytes(manifest, pending, references, PendingParts)
         };
+    }
+
+    private static long ChunkSize(BuildManifest manifest, IEnumerable<FileEntry> files, IReadOnlySet<ChunkGuid>? local = null)
+    {
+        var counted = new HashSet<ChunkGuid>();
+        long size = 0;
+
+        foreach (var part in files.SelectMany(file => file.Parts))
+            if (counted.Add(part.Guid) && local?.Contains(part.Guid) != true)
+                size += manifest.Chunk(part.Guid).CompressedSize;
+
+        return size;
     }
 
     private static long PeakCacheBytes(

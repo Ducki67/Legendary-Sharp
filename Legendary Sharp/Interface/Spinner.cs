@@ -6,7 +6,7 @@ internal sealed class Spinner : IDisposable
 
     private readonly CancellationTokenSource _cancellation = new();
     private readonly Task _loop;
-    private readonly string _message;
+    private volatile string _message;
     private readonly bool _live;
     private readonly IDisposable? _selection;
 
@@ -34,6 +34,8 @@ internal sealed class Spinner : IDisposable
         using var spinner = Start(message);
         return await work().ConfigureAwait(false);
     }
+
+    public void Update(string message) => _message = message;
 
     public void Fail(string message)
     {
@@ -71,7 +73,7 @@ internal sealed class Spinner : IDisposable
             var glyph = Theme.Paint(Frames[frame % Frames.Length], Theme.Brand(Math.Abs(frame % 20 - 10) / 10d));
             frame++;
             ConsoleEx.Write(Ansi.LineStart + Output.Indent + glyph + " " +
-                            Theme.Paint(_message, Theme.Dim) + Ansi.EraseToLineEnd);
+                            Theme.Paint(Format.Truncate(_message, ConsoleEx.Width - Output.Indent.Length - 3), Theme.Dim) + Ansi.EraseToLineEnd);
 
             try
             {

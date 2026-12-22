@@ -10,7 +10,6 @@ internal readonly record struct MarkerInfo(string Glyph, Color Color)
 internal abstract class ListView<T>
 {
     private static readonly TimeSpan LiveRefresh = TimeSpan.FromMilliseconds(500);
-    private static readonly TimeSpan InputPoll = TimeSpan.FromMilliseconds(40);
 
     private int _renderedLines;
     private int _frameTop;
@@ -199,9 +198,9 @@ internal abstract class ListView<T>
 
     private void Render()
     {
-        var frame = BuildFrame(ConsoleEx.RowsBelowCursor() + _renderedLines);
+        var frame = BuildFrame(ConsoleEx.RoomFor(_renderedLines));
         var signature = string.Join('\n', frame);
-        if (_renderedLines > 0 && signature == _lastFrame) return;
+        if (_renderedLines > 0 && signature == _lastFrame && !ConsoleEx.FrameLost) return;
 
         _lastFrame = signature;
         _renderedLines = ConsoleEx.Repaint(_renderedLines, frame);
@@ -221,7 +220,7 @@ internal abstract class ListView<T>
         while (DateTime.UtcNow < deadline)
         {
             if (ConsoleEx.TryReadInput(out input)) return true;
-            Thread.Sleep(InputPoll);
+            ConsoleEx.Rest();
         }
 
         input = default;
